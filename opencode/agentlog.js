@@ -37,13 +37,15 @@ function agentlogPath() {
  * text to inject, or "". Never throws: the board must not break a session.
  */
 function hook(event, sessionID, cwd, extra = {}) {
-  const input = JSON.stringify({ session_id: sessionID, hook_event_name: event, cwd, ...extra });
+  // AGENTLOG_SESSION, when set, names the board session (as for every agent).
+  const session = process.env.AGENTLOG_SESSION || sessionID;
+  const input = JSON.stringify({ session_id: session, hook_event_name: event, cwd, ...extra });
   const result = spawnSync(agentlogPath(), ["hook", AGENT], {
     input,
     cwd,
     encoding: "utf8",
     timeout: 15_000,
-    env: { ...process.env, AGENTLOG_AGENT: AGENT, AGENTLOG_SESSION: sessionID },
+    env: { ...process.env, AGENTLOG_AGENT: AGENT, AGENTLOG_SESSION: session },
   });
   if (result.status !== 0 || !result.stdout) return "";
   try {
