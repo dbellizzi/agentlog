@@ -1,0 +1,15 @@
+{
+  "name": "research-desk-agentlog",
+  "account_id": "496858a208844eebbd42900574703832",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-03",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "agentlog.irregularmachines.com", "custom_domain": true }],
+  "durable_objects": {
+    "bindings": [{ "name": "BOARD", "class_name": "Board" }]
+  },
+  "exports": {
+    "Board": { "type": "durable-object", "storage": "sqlite" }
+  }
+}

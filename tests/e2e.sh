@@ -33,8 +33,8 @@ unset AGENTLOG_DIR AGENTLOG_SESSION AGENTLOG_AGENT CLAUDE_CODE_SESSION_ID \
 
 die() { echo "e2e: $*" >&2; exit 2; }
 for t in claude codex jq git; do command -v "$t" >/dev/null || die "needs $t on PATH"; done
-if command -v timeout >/dev/null; then to=timeout
-elif command -v gtimeout >/dev/null; then to=gtimeout
+if command -v timeout >/dev/null; then to='timeout'
+elif command -v gtimeout >/dev/null; then to='gtimeout'
 else die "needs timeout (coreutils)"; fi
 
 # Not under $TMPDIR or /tmp: Codex's workspace-write sandbox may write there,

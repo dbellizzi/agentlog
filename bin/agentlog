@@ -20,7 +20,7 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/home/linuxb
 export PATH
 unset _v _keep
 
-VERSION=0.8.2
+VERSION=0.9.0
 # Resolve our own path now: hooks may cd into the workspace later, which
 # would break a relative $0 such as Antigravity's ./bin/agentlog.
 SELF=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
@@ -723,6 +723,9 @@ EOF
     case $PROFILE_LAYOUT in legacy | namespaced) ;; *) die "invalid layout for profile $PROFILE" ;; esac
     case $PROFILE_TRANSPORT in
       none) [ -z "$PROFILE_REMOTE" ] || die "local-only profile $PROFILE has a remote" ;;
+      https)
+        parse_https_remote "$PROFILE_REMOTE" || die "invalid HTTPS remote for profile $PROFILE"
+        [ "$PROFILE_LAYOUT" = namespaced ] || die "HTTPS requires a named profile" ;;
       ssh | directory)
         parse_remote "$PROFILE_REMOTE" || die "invalid remote for profile $PROFILE"
         case $PROFILE_TRANSPORT:$RHOST in ssh:) die "profile $PROFILE needs an SSH remote" ;; directory:?*) die "profile $PROFILE needs a directory" ;; esac ;;
@@ -835,6 +838,117 @@ parse_remote() {
   RPATH=${RPATH%/}
 }
 
+parse_https_remote() {
+  case "$1" in
+    https://*) _https_host=${1#https://} ;;
+    *) return 1 ;;
+  esac
+  case "$_https_host" in
+    '' | .* | *..* | *[!A-Za-z0-9.-]* | *. | -*) return 1 ;;
+  esac
+}
+
+https_destination() { printf '%s/v1/sync/%s' "$PROFILE_REMOTE" "$1"; }
+
+decode_base64() {
+  if [ "$(uname -s)" = Darwin ]; then base64 -D; else base64 -d; fi
+}
+
+https_record_name() {
+  case $1 in
+    m) printf '%s\n' "$2" | grep -Eq '^2[0-9]{7}T[0-9]{6}\.[0-9]{6}Z-[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,95}\.msg$' ;;
+    s) printf '%s\n' "$2" | grep -Eq '^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,95}$' ;;
+    *) return 1 ;;
+  esac
+}
+
+https_record_dir() {
+  case $1 in
+    m) printf 'msgs' ;;
+    s) printf 'sessions' ;;
+  esac
+}
+
+sync_https() {
+  _destination=$(https_destination "$1")
+  _identity=$(policy_get "profile_${PROFILE}_ssh_key")
+  [ -n "$_identity" ] || _identity=$HOME/.ssh/id_ed25519
+  [ -f "$_identity" ] || die "sync: SSH signing key not found at $_identity"
+  _cursor=$(cat "$STORE/.https-cursor" 2>/dev/null || printf 0)
+  case $_cursor in '' | *[!0-9]*) die 'sync: invalid HTTPS cursor' ;; esac
+  _nonce=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  _receipts=$STORE/.https-receipts
+  mkdir -p "$_receipts/msgs" "$_receipts/sessions" "$TMP/outgoing"
+  printf 'v1\t%s\t%s\t%s\n' "$(now_epoch)" "$_nonce" "$_cursor" >"$TMP/request"
+
+  _count=0
+  for _kind in s m; do
+    _dir=$(https_record_dir "$_kind")
+    mkdir -p "$TMP/outgoing/$_dir"
+    for _file in "$STORE/$_dir/"*; do
+      [ -f "$_file" ] && [ ! -L "$_file" ] || continue
+      _name=${_file##*/}
+      [ "$_kind" != m ] || [ ! -f "$_receipts/$_dir/$_name" ] || continue
+      [ "$_kind" != s ] || ! cmp -s "$_file" "$_receipts/$_dir/$_name" || continue
+      https_record_name "$_kind" "$_name" || continue
+      [ "$(wc -c <"$_file")" -le 65536 ] || continue
+      cp "$_file" "$TMP/outgoing/$_dir/$_name" || continue
+      {
+        printf '%s\t%s\t' "$_kind" "$_name"
+        base64 <"$TMP/outgoing/$_dir/$_name" | tr -d '\n'
+        printf '\n'
+      } >>"$TMP/request"
+      _count=$((_count + 1))
+      [ "$_count" -lt 16 ] || break 2
+    done
+  done
+  _namespace=agentlog-v1:${PROFILE_REMOTE#https://}/$1
+  _signed=$(ssh-keygen -q -Y sign -f "$_identity" -n "$_namespace" <"$TMP/request") ||
+    die 'sync: signing failed. Load your SSH signing key or configure a profile key.'
+  _signature=$(printf '%s\n' "$_signed" | sed '/^-----/d' | tr -d '\n')
+  [ -n "$_signature" ] || die 'sync: empty signature'
+  curl -q --proto '=https' --connect-timeout 5 --max-time 20 --fail --silent --show-error \
+    --header "X-Agentlog-Signature: $_signature" --header 'Content-Type: application/octet-stream' \
+    --data-binary "@$TMP/request" --output "$TMP/response" -- "$_destination" ||
+    die "sync: HTTPS transfer failed for profile $PROFILE"
+
+  _tab=$(printf '\t')
+  {
+    IFS= read -r _next || die 'sync: missing HTTPS cursor'
+    case $_next in '' | *[!0-9]*) die 'sync: invalid HTTPS response cursor' ;; esac
+    [ "$_next" -ge "$_cursor" ] || die 'sync: HTTPS cursor moved backwards'
+    while IFS=$_tab read -r _kind _name _body; do
+      https_record_name "$_kind" "$_name" || die 'sync: invalid HTTPS response record'
+      [ -n "$_body" ] || die 'sync: empty HTTPS record'
+      _dir=$(https_record_dir "$_kind")
+      _target=$STORE/$_dir/$_name
+      printf '%s' "$_body" | decode_base64 >"$TMP/record" || die 'sync: invalid base64 record'
+      if [ "$_kind" = m ]; then
+        if [ ! -e "$_target" ]; then atomic_write "$_target" <"$TMP/record"; fi
+        : >"$_receipts/$_dir/$_name"
+      else
+        _remote_seen=$(sed -n 's/^seen=//p' "$TMP/record")
+        _local_seen=$(sed -n 's/^seen=//p' "$_target" 2>/dev/null || :)
+        _newest=$(printf '%s\n' "$_remote_seen" "$_local_seen" | LC_ALL=C sort | tail -1)
+        if [ "$_remote_seen" = "$_newest" ] &&
+           { [ "$_remote_seen" != "$_local_seen" ] || ! grep -q '^ended=' "$_target"; }; then
+          atomic_write "$_target" <"$TMP/record"
+          cp "$TMP/record" "$_receipts/$_dir/$_name"
+        fi
+      fi
+    done
+  } <"$TMP/response"
+  for _dir in msgs sessions; do
+    for _file in "$TMP/outgoing/$_dir/"*; do
+      [ ! -f "$_file" ] || mv -f "$_file" "$_receipts/$_dir/${_file##*/}"
+    done
+  done
+  find "$_receipts/msgs" "$_receipts/sessions" -type f -mtime +7 -exec rm -f {} + 2>/dev/null || :
+  printf '%s\n' "$_next" | atomic_write "$STORE/.https-cursor"
+  now_epoch | atomic_write "$STORE/.sync-at"
+  [ "$quiet" -eq 1 ] || printf 'synced %s with %s\n' "$STORE" "$_destination"
+}
+
 ssh_opts() {
   printf '%s' '-o BatchMode=yes -o ConnectTimeout=5'
   [ -d "$HOME/.ssh" ] && printf ' -o ControlMaster=auto -o ControlPath=%s/.ssh/agentlog-%%C -o ControlPersist=120' "$HOME"
@@ -859,10 +973,8 @@ cmd_sync() {
   if [ -z "$W" ] || [ "$W" != "$STORE" ]; then die "sync: the shared store is not writable here"; fi
   remote=$(remote_url)
   [ -n "$remote" ] || die "sync: no remote (agentlog install --remote ssh://host/path)"
-  parse_remote "$remote" || die "sync: unsupported remote '$remote' (ssh://host/abs/path or /abs/path)"
   key=$(repo_key) || die "sync: this repo has no usable origin remote to name its board"
   repo_synced "$key" || die "sync: $key is not in sync_repos ($(config_get sync_repos))"
-  command -v rsync >/dev/null 2>&1 || die "sync: needs rsync"
   lock=$STORE/.sync.lock
   attempts=0
   while ! mkdir "$lock" 2>/dev/null; do
@@ -879,6 +991,12 @@ cmd_sync() {
     break
   done
   trap 'rm -rf "$TMP"; rmdir "$lock" 2>/dev/null' 0
+  if [ "$PROFILE_TRANSPORT" = https ]; then
+    sync_https "$key"
+    return
+  fi
+  parse_remote "$remote" || die "sync: unsupported remote '$remote'"
+  command -v rsync >/dev/null 2>&1 || die "sync: needs rsync"
   dest=$RPATH/$key
   if [ -n "$STORE_SUFFIX" ] && [ "$PROFILE_LAYOUT" = namespaced ]; then dest=$RPATH/profiles/$PROFILE/$key; fi
   so=$(ssh_opts)
@@ -927,6 +1045,10 @@ sync_status() {
   if [ -z "$_remote" ]; then printf 'sync: off (local only)\n'; return; fi
   if ! _key=$(repo_key); then printf 'sync: off (no usable origin remote)\n'; return; fi
   if ! repo_synced "$_key"; then printf 'sync: off (repository excluded by sync_repos)\n'; return; fi
+  if [ "$PROFILE_TRANSPORT" = https ]; then
+    printf 'transport: https\ndestination: %s\n' "$(https_destination "$_key")"
+    return
+  fi
   _dest=$_remote/$_key
   if [ -n "$STORE_SUFFIX" ] && [ "$PROFILE_LAYOUT" = namespaced ]; then _dest=$_remote/profiles/$PROFILE/$_key; fi
   printf 'transport: %s\ndestination: %s\n' "${PROFILE_TRANSPORT:-rsync}" "$_dest"
@@ -1197,8 +1319,12 @@ cmd_profile() {
     esac
   fi
   if [ -n "$_remote" ]; then
-    parse_remote "$_remote" || die "profile: unsupported remote $_remote"
-    if [ -n "$RHOST" ]; then _transport=ssh; else _transport=directory; fi
+    if [ "$_action" = add ] && parse_https_remote "$_remote"; then
+      _transport=https
+    else
+      parse_remote "$_remote" || die "profile: unsupported remote $_remote"
+      if [ -n "$RHOST" ]; then _transport=ssh; else _transport=directory; fi
+    fi
   fi
   {
     printf '\n'
@@ -2836,9 +2962,13 @@ case $cmd in
       if ! _k=$(repo_key); then printf '(not synced: no usable origin remote)\n'
       elif ! repo_synced "$_k"; then printf '(not synced: %s is not in sync_repos)\n' "$_k"
       else
-        _root=$(remote_url)
-        if [ -n "$STORE_SUFFIX" ] && [ "$PROFILE_LAYOUT" = namespaced ]; then _root=$_root/profiles/$PROFILE; fi
-        printf 'synced with %s/%s\n' "$_root" "$_k"
+        if [ "$PROFILE_TRANSPORT" = https ]; then
+          printf 'synced with %s\n' "$(https_destination "$_k")"
+        else
+          _root=$(remote_url)
+          if [ -n "$STORE_SUFFIX" ] && [ "$PROFILE_LAYOUT" = namespaced ]; then _root=$_root/profiles/$PROFILE; fi
+          printf 'synced with %s/%s\n' "$_root" "$_k"
+        fi
       fi
     fi
     [ -z "$STORE_SUFFIX" ] || printf 'profile: %s\n' "$PROFILE"
