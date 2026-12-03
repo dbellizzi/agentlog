@@ -718,6 +718,24 @@ check "dashboard: TERM to both leaves no FIFO behind" '[ -z "$(find "$root/two-t
 
 DPID=''
 
+# --- opencode plugin: both host APIs deliver the board and end the session
+if command -v node >/dev/null; then
+  for v in v1 v2; do
+    fresh "opencode-$v"
+    mkdir -p "$AGENTLOG_DIR"
+    run codex "cdx${v}0001" write -k claim -p 'src/**' "opencode $v claim" >/dev/null
+    out=$(AGENTLOG_BIN=$AL AGENTLOG_NO_INSTALL=1 node "$here/tests/opencode-plugin.mjs" "$v" "$AGENTLOG_DIR" "ses_oc${v}0001" \
+      env AGENTLOG_DIR="$AGENTLOG_DIR" AGENTLOG_AGENT=codex AGENTLOG_SESSION="cdx${v}0001" "$AL" write -k note "opencode $v note")
+    check "opencode $v: session start introduces the board as opencode" "printf '%s' \"\$out\" | jq -r .start | grep -q 'You are opencode:ses_oc${v}'"
+    check "opencode $v: session start lists the other agent's claim" "printf '%s' \"\$out\" | jq -r .start | grep -q 'opencode $v claim'"
+    check "opencode $v: a message posted mid-session reaches the next tool result" "printf '%s' \"\$out\" | jq -r .tool | grep -q 'opencode $v note'"
+    check "opencode $v: exit ends the session" "grep -q '^ended=' \"$AGENTLOG_DIR/sessions/ses_oc${v}0001\""
+  done
+else
+  echo "skip opencode plugin (no node)"
+fi
+check "plugin: opencode plugin runs bin/agentlog hook opencode" "[ -f \"$here/opencode/agentlog.js\" ] && grep -q '\"hook\", AGENT' \"$here/opencode/agentlog.js\" && grep -q '^const AGENT = \"opencode\";' \"$here/opencode/agentlog.js\""
+
 # --- plugin: manifests point at real files; every hook runs this script for its agent
 pl=$here
 hook_cmds_ok() { # hook_cmds_ok HOOKS-JSON AGENT

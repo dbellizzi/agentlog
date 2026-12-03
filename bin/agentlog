@@ -20,7 +20,7 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/home/linuxb
 export PATH
 unset _v _keep
 
-VERSION=0.9.0
+VERSION=0.10.0
 # Resolve our own path now: hooks may cd into the workspace later, which
 # would break a relative $0 such as Antigravity's ./bin/agentlog.
 SELF=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
@@ -1442,8 +1442,9 @@ cmd_install() {
 # ---------------------------------------------------------------- hooks
 
 # Hook entry point for Claude Code, Codex and Muse (Claude's hooks.json
-# contract) on SessionStart, UserPromptSubmit and PostToolUse, and for
-# Antigravity on SessionStart and PreInvocation.
+# contract) and opencode (its plugin sends the same JSON) on SessionStart,
+# UserPromptSubmit and PostToolUse, and for Antigravity on SessionStart and
+# PreInvocation.
 #  - Silent unless there is something to say, and silent outside git repos.
 #  - SessionStart only introduces agentlog when the repo is actually shared:
 #    another session was active in the last 2h, or there are claims/unread.
