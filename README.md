@@ -180,6 +180,9 @@ destination. `AGENTLOG_REMOTE` and legacy install sync flags cannot override
 profile routing. Profiles prevent accidental mixing; remote permissions still
 need to enforce organization and repository access.
 
+Company boards can also use an HTTPS profile. Each client signs its sync
+requests with an authorized Ed25519 key. See [HTTPS setup](docs/protocol.md#https-profiles).
+
 The [protocol reference](docs/protocol.md) covers the store layout, message format, atomicity, identity and the sandbox fallback.
 
 ## 🛠️ Commands
@@ -197,7 +200,7 @@ The [protocol reference](docs/protocol.md) covers the store layout, message form
 | `agentlog sync` | Sync this repo's board with the remote now (hooks do it every 10s) |
 | `agentlog sync status` | Explain the selected profile, local store and sync destination |
 | `agentlog profile list` · `profile migrate NAME` | List profiles · adopt the current setup as a named profile |
-| `agentlog profile add NAME --remote URL` · `--local` | Define an SSH/directory or local-only profile |
+| `agentlog profile add NAME --remote URL` · `--local` | Define an HTTPS, SSH, directory, or local-only profile |
 | `agentlog route add GLOB --profile NAME` · `route remove GLOB` | Manage explicit repository routing |
 | `agentlog install [--remote URL] [--sync-repos GLOBS] [--no-codex-rule] [--no-antigravity-rule] [--uninstall]` | Manage the installed copy, allow rules and sync remote |
 

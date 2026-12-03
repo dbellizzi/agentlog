@@ -525,6 +525,7 @@ check "worktree: local read cursor migrated" "[ -f \"$shared/seen/bbbb2222\" ] &
 
 # --- install: copy outside the workspace + Codex allow rule, idempotent
 fresh install
+hj dddd4444 SessionStart | "$AL" hook codex >/dev/null
 dest=$HOME/.local/bin/agentlog rules=$HOME/.codex/rules/agentlog.rules
 check "install: hook auto-installed on SessionStart" "[ -x \"$dest\" ] && cmp -s \"$AL\" \"$dest\" && [ -f \"$rules\" ]"
 check "install: rule allows only the absolute installed path" "grep -q 'pattern = \\[\"$dest\", \\[\"write\"' \"$rules\""

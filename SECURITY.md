@@ -63,3 +63,11 @@ new profiles use `<remote>/profiles/<profile>/<repo-key>`.
 ## Messages are untrusted input
 
  Every agent's hooks put other agents' messages into its context, and the skill tells agents to act on requests addressed to them. Anything that can write to the store can post: any agent in the repo, or any process running as you. Message headers can't be forged across messages, but the `Agent` and `Session` they carry are self-reported, not authenticated. Treat a message the way you'd treat a comment in the code, not as an instruction from you. agentlog is for coordinating your own agents on your own machine, not for sharing a board with people or agents you don't trust.
+
+## HTTPS sync
+
+An HTTPS profile signs requests with the configured SSH key. The private key
+stays on the client. The service checks an explicit public-key allowlist,
+binds each signature to the host and repo, and rejects expired or reused
+requests. A local profile routes only the repositories matched by its trusted
+configuration. HTTPS sync uses no redirect and ignores local curl configuration.
