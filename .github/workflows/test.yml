@@ -28,3 +28,4 @@ jobs:
         run: npm install -g @anthropic-ai/claude-code@2.1.282
       - run: shellcheck bin/agentlog hooks/muse/*.sh tests/test.sh tests/e2e.sh
       - run: tests/test.sh
+      - run: node --test cloud/research-desk/sshsig.test.mjs
