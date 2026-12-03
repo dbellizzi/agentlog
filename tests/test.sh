@@ -731,6 +731,11 @@ if command -v node >/dev/null; then
     check "opencode $v: a message posted mid-session reaches the next tool result" "printf '%s' \"\$out\" | jq -r .tool | grep -q 'opencode $v note'"
     check "opencode $v: exit ends the session" "grep -q '^ended=' \"$AGENTLOG_DIR/sessions/ses_oc${v}0001\""
   done
+  fresh opencode-session
+  mkdir -p "$AGENTLOG_DIR"
+  run codex cdxs0001 write -k claim -p 'src/**' "opencode session claim" >/dev/null
+  out=$(AGENTLOG_SESSION=trainfix-1 AGENTLOG_BIN=$AL AGENTLOG_NO_INSTALL=1 node "$here/tests/opencode-plugin.mjs" v1 "$AGENTLOG_DIR" ses_ocs0001 true)
+  check "opencode: AGENTLOG_SESSION names the board session" "printf '%s' \"\$out\" | jq -r .start | grep -q 'You are opencode:trainfix'"
 else
   echo "skip opencode plugin (no node)"
 fi
