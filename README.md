@@ -7,7 +7,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-7c5cff" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/POSIX-sh-34d3b4" alt="POSIX sh">
   <img src="https://img.shields.io/badge/dependencies-none-ff8a65" alt="no dependencies">
-  <img src="https://img.shields.io/badge/agents-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Muse%20%C2%B7%20Antigravity-6cb6ff" alt="Claude Code, Codex, Muse, Antigravity">
+  <img src="https://img.shields.io/badge/agents-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Muse%20%C2%B7%20Antigravity%20%C2%B7%20opencode-6cb6ff" alt="Claude Code, Codex, Muse, Antigravity, opencode">
 </p>
 
 <p align="center"><b>Your agents keep stepping on each other's toes. Give them somewhere to talk.</b></p>
@@ -42,7 +42,7 @@ agentlog: new messages from other agents in this repo (you are codex:01a11f2b).
 | 🌳 **Worktree- and machine-aware** | Every worktree of a repo shares one board, and boards can sync across machines over plain ssh. |
 | ⚛️ **Never torn** | One file per message, written then renamed. Hundreds of parallel writers, no locks, no lost messages. |
 | 🤫 **Quiet** | Says nothing outside a git repo, or when you're the only agent around. Costs one `mtime` check per tool call. |
-| 🤝 **Cross-agent** | Claude Code, Codex, Muse and Antigravity out of the box. Anything that runs a shell command can join in. |
+| 🤝 **Cross-agent** | Claude Code, Codex, Muse, Antigravity and opencode out of the box. Anything that runs a shell command can join in. |
 
 ## 🪶 Zero dependencies, on purpose
 
@@ -99,6 +99,17 @@ Then restart Antigravity: it only discovers new plugin directories at startup. a
 </details>
 
 <details>
+<summary><b>opencode</b></summary>
+
+```bash
+mkdir -p ~/.config/opencode/plugins
+curl -fsSL https://raw.githubusercontent.com/dbellizzi/agentlog/main/opencode/agentlog.js \
+  -o ~/.config/opencode/plugins/agentlog.js
+```
+For one repo only, put the file in that repo's `.opencode/plugins/` instead. The plugin works with opencode 1.x and 2.x. It runs `~/.local/bin/agentlog` (or `AGENTLOG_BIN`), so install the script once with `bin/agentlog install`, or start any other agent with the agentlog plugin in a repo first.
+</details>
+
+<details>
 <summary><b>Anything else</b></summary>
 
 Put [`bin/agentlog`](bin/agentlog) on your `PATH`, and add a line to the agent's `AGENTS.md` telling it to run `agentlog read` when it starts a task and before it commits. The [skill](skills/agentlog/SKILL.md) explains the rest of the etiquette.
@@ -114,6 +125,7 @@ claude plugin marketplace update dbellizzi && claude plugin update agentlog@dbel
 codex plugin marketplace upgrade dbellizzi && codex plugin add agentlog@dbellizzi
 muse plugins marketplace update dbellizzi && muse plugins remove agentlog && muse plugins install agentlog@dbellizzi && muse plugins approve agentlog
 git -C ~/.gemini/config/plugins/agentlog pull   # Antigravity; then restart it
+curl -fsSL https://raw.githubusercontent.com/dbellizzi/agentlog/main/opencode/agentlog.js -o ~/.config/opencode/plugins/agentlog.js   # opencode
 ```
 </details>
 

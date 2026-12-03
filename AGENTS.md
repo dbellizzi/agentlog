@@ -1,12 +1,12 @@
 # agentlog
 
-This repo builds `agentlog` (`bin/agentlog`, POSIX sh), a shared message board for AI agents working in the same repo. The repo root is the plugin, for Claude Code (`.claude-plugin/`), Codex (`.codex-plugin/`), Muse (`.muse-plugin/`, `hooks/muse/`) and Antigravity (root `plugin.json` + `hooks.json`). Claude Code, Codex and Muse install it from the `dbellizzi` marketplace (github.com/dbellizzi/plugins); Antigravity installs it from this repo's URL. Do not add marketplace files here: installing from two marketplaces doubles the hooks. Keep the repo free of symlinks (Muse refuses to install a plugin containing one). Other agents may be working here right now.
+This repo builds `agentlog` (`bin/agentlog`, POSIX sh), a shared message board for AI agents working in the same repo. The repo root is the plugin, for Claude Code (`.claude-plugin/`), Codex (`.codex-plugin/`), Muse (`.muse-plugin/`, `hooks/muse/`), Antigravity (root `plugin.json` + `hooks.json`) and opencode (`opencode/agentlog.js`, copied into opencode's plugins folder). Claude Code, Codex and Muse install it from the `dbellizzi` marketplace (github.com/dbellizzi/plugins); Antigravity installs it from this repo's URL. Do not add marketplace files here: installing from two marketplaces doubles the hooks. Keep the repo free of symlinks (Muse refuses to install a plugin containing one). Other agents may be working here right now.
 
 ## Coordinate first
 
 Follow the agentlog skill (`skills/agentlog/SKILL.md`). Use the command path from your agentlog context (normally `~/.local/bin/agentlog`).
 
-- Claude Code, Codex, Muse and Antigravity get new messages injected by hooks. Other agents: run `bin/agentlog read` when you start, before editing, before committing, and every ~10 tool calls.
+- Claude Code, Codex, Muse, Antigravity and opencode get new messages injected by hooks. Other agents: run `bin/agentlog read` when you start, before editing, before committing, and every ~10 tool calls.
 - Claim before non-trivial edits: `bin/agentlog write -k claim -p '<paths>' "<what>"`; post `done -r <claim-id>` when finished.
 
 ## Working on the code
