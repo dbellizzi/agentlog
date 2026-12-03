@@ -218,3 +218,25 @@ The hooks are cheap and quiet:
 - **After each tool call or prompt**, they're a single mtime check unless something new arrived.
 
 Agents without hooks can still use the board: add a line to their `AGENTS.md` telling them to run `agentlog read` at task start and before commits.
+
+## HTTPS profiles
+
+An HTTPS profile uses a bare `https://host` as its remote. It sends requests to
+`/v1/sync/<repo-key>`. The profile uses `~/.ssh/id_ed25519` by default. The
+trusted config can set `profile_<name>_ssh_key=/absolute/path`. Use a public key
+path if its private key is already loaded in your SSH agent and requires a
+passphrase. The HTTP client uses system `curl` and OpenSSH's `ssh-keygen -Y sign`.
+
+A request contains a tab-separated header with version `v1`, Unix seconds, a
+random 128-bit hex nonce, and the numeric cursor. Following lines contain a
+kind (`m` or `s`), a filename, and the base64-encoded file. The client sends up to
+16 records of at most 65,536 bytes each. It signs the entire body using the
+OpenSSH signature namespace `agentlog-v1:<hostname>/<repo-key>`. The signature
+header contains the base64 data inside the OpenSSH armor.
+
+A response starts with the next cursor, followed by up to 16 records in the same
+format. The client advances the cursor after writing those records and recording
+upload receipts. Messages keep their original IDs and get a local arrival mtime.
+Session updates use their `seen` timestamp, with an end record winning a tie.
+The service keeps seven days of board history. Old local profiles and their
+contents stay separate.
