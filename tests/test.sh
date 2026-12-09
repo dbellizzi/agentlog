@@ -338,6 +338,61 @@ check "quota: final release sync waits for in-progress sync" "grep -qs 'session 
 on m2 run codex other001 sync --quiet
 check "quota: peer observes released claim without another sender hook" "! on m2 run codex other001 claims | grep -q 'quota/'"
 
+# --- HTTPS sync: a stale board catches up in one invocation
+fresh https
+mkdir -p "$root/https/home/.ssh" "$root/https/home/.config/agentlog"
+ssh-keygen -q -t ed25519 -N '' -f "$root/https/home/.ssh/id_ed25519"
+cat >"$root/https/home/.config/agentlog/config" <<'EOF'
+profiles=yes
+profile_web_transport=https
+profile_web_remote=https://board.example.invalid
+profile_web_layout=namespaced
+route=web github.com/owner/repo
+EOF
+git init -q "$root/https/repo"
+git -C "$root/https/repo" remote add origin git@github.com:owner/repo.git
+
+# Replace only the network call in a test copy. The client still signs and
+# processes each request through the normal sync command.
+sed 's|^  curl -q|  "${0%/*}/https-curl" -q|' "$AL" >"$root/https-client"
+chmod +x "$root/https-client"
+cat >"$root/https-curl" <<'EOF'
+#!/bin/sh
+set -eu
+while [ $# -gt 0 ]; do
+  case $1 in
+    --data-binary) request=${2#@}; shift ;;
+    --output) response=$2; shift ;;
+  esac
+  shift
+done
+cursor=$(cut -f4 <"$request" | head -1)
+case $cursor in
+  0) end=16 ;;
+  16) [ ! -f "${0%/*}/https-fail" ] || exit 1; end=32 ;;
+  32) end=33 ;;
+  *) exit 1 ;;
+esac
+if [ "$cursor" -gt 0 ]; then [ "$(wc -l <"$request")" -eq 1 ]; fi
+{
+  printf '%s\n' "$end"
+  while [ "$cursor" -lt "$end" ]; do
+    cursor=$((cursor + 1))
+    printf 'm\t20261201T000000.%06dZ-peer.msg\taGVsbG8K\n' "$cursor"
+  done
+} >"$response"
+EOF
+chmod +x "$root/https-curl"
+https_store=$root/https/store/profiles/web/github.com/owner/repo
+on https "$root/https-client" write 'local message' >/dev/null
+check "https: one sync pulls all 33 records across three pages" 'on https "$root/https-client" sync --quiet && [ "$(find "$https_store/msgs" -name "*-peer.msg" | wc -l)" -eq 33 ] && grep -qx 33 "$https_store/.https-cursor"'
+https_retry_store=$root/https-retry/profiles/web/github.com/owner/repo
+https_retry_sync() { on https env AGENTLOG_DIR="$root/https-retry" "$root/https-client" sync --quiet; }
+touch "$root/https-fail"
+check "https: a failed second request preserves the first page checkpoint" '! https_retry_sync 2>/dev/null && grep -qx 16 "$https_retry_store/.https-cursor" && [ ! -e "$https_retry_store/.sync-at" ]'
+rm "$root/https-fail"
+check "https: retry resumes from the saved cursor" 'https_retry_sync && [ "$(find "$https_retry_store/msgs" -name "*-peer.msg" | wc -l)" -eq 33 ] && grep -qx 33 "$https_retry_store/.https-cursor"'
+
 # --- profiles: migrate two machines, isolate boards and fail closed
 fresh profiles
 for m in p1 p2; do
