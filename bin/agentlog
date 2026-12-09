@@ -20,7 +20,7 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/home/linuxb
 export PATH
 unset _v _keep
 
-VERSION=0.10.0
+VERSION=0.10.1
 # Resolve our own path now: hooks may cd into the workspace later, which
 # would break a relative $0 such as Antigravity's ./bin/agentlog.
 SELF=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
@@ -869,17 +869,23 @@ https_record_dir() {
   esac
 }
 
+https_request_header() {
+  _nonce=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  printf 'v1\t%s\t%s\t%s\n' "$(now_epoch)" "$_nonce" "$_cursor"
+}
+
 sync_https() {
   _destination=$(https_destination "$1")
+  _namespace=agentlog-v1:${PROFILE_REMOTE#https://}/$1
   _identity=$(policy_get "profile_${PROFILE}_ssh_key")
   [ -n "$_identity" ] || _identity=$HOME/.ssh/id_ed25519
   [ -f "$_identity" ] || die "sync: SSH signing key not found at $_identity"
   _cursor=$(cat "$STORE/.https-cursor" 2>/dev/null || printf 0)
   case $_cursor in '' | *[!0-9]*) die 'sync: invalid HTTPS cursor' ;; esac
-  _nonce=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  _page_size=16
   _receipts=$STORE/.https-receipts
   mkdir -p "$_receipts/msgs" "$_receipts/sessions" "$TMP/outgoing"
-  printf 'v1\t%s\t%s\t%s\n' "$(now_epoch)" "$_nonce" "$_cursor" >"$TMP/request"
+  https_request_header >"$TMP/request"
 
   _count=0
   for _kind in s m; do
@@ -899,10 +905,24 @@ sync_https() {
         printf '\n'
       } >>"$TMP/request"
       _count=$((_count + 1))
-      [ "$_count" -lt 16 ] || break 2
+      [ "$_count" -lt "$_page_size" ] || break 2
     done
   done
-  _namespace=agentlog-v1:${PROFILE_REMOTE#https://}/$1
+
+  while :; do
+    sync_https_page
+    [ "$_received" -ge "$_page_size" ] || break
+    # Refresh the lock before fetching another page so a long catch-up keeps it.
+    touch -ch "$lock"
+    _cursor=$_next
+    https_request_header >"$TMP/request"
+  done
+  find "$_receipts/msgs" "$_receipts/sessions" -type f -mtime +7 -exec rm -f {} + 2>/dev/null || :
+  now_epoch | atomic_write "$STORE/.sync-at"
+  [ "$quiet" -eq 1 ] || printf 'synced %s with %s\n' "$STORE" "$_destination"
+}
+
+sync_https_page() {
   _signed=$(ssh-keygen -q -Y sign -f "$_identity" -n "$_namespace" <"$TMP/request") ||
     die 'sync: signing failed. Load your SSH signing key or configure a profile key.'
   _signature=$(printf '%s\n' "$_signed" | sed '/^-----/d' | tr -d '\n')
@@ -913,6 +933,7 @@ sync_https() {
     die "sync: HTTPS transfer failed for profile $PROFILE"
 
   _tab=$(printf '\t')
+  _received=0
   {
     IFS= read -r _next || die 'sync: missing HTTPS cursor'
     case $_next in '' | *[!0-9]*) die 'sync: invalid HTTPS response cursor' ;; esac
@@ -936,17 +957,18 @@ sync_https() {
           cp "$TMP/record" "$_receipts/$_dir/$_name"
         fi
       fi
+      _received=$((_received + 1))
     done
   } <"$TMP/response"
+  if [ "$_received" -ge "$_page_size" ] && [ "$_next" -eq "$_cursor" ]; then
+    die 'sync: HTTPS cursor did not advance on a full page'
+  fi
   for _dir in msgs sessions; do
     for _file in "$TMP/outgoing/$_dir/"*; do
       [ ! -f "$_file" ] || mv -f "$_file" "$_receipts/$_dir/${_file##*/}"
     done
   done
-  find "$_receipts/msgs" "$_receipts/sessions" -type f -mtime +7 -exec rm -f {} + 2>/dev/null || :
   printf '%s\n' "$_next" | atomic_write "$STORE/.https-cursor"
-  now_epoch | atomic_write "$STORE/.sync-at"
-  [ "$quiet" -eq 1 ] || printf 'synced %s with %s\n' "$STORE" "$_destination"
 }
 
 ssh_opts() {

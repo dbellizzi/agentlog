@@ -236,8 +236,11 @@ OpenSSH signature namespace `agentlog-v1:<hostname>/<repo-key>`. The signature
 header contains the base64 data inside the OpenSSH armor.
 
 A response starts with the next cursor, followed by up to 16 records in the same
-format. The client advances the cursor after writing those records and recording
-upload receipts. Messages keep their original IDs and get a local arrival mtime.
+format. The client saves the cursor after writing each page and recording any
+upload receipts. After a full page, it sends a signed request with the new
+cursor and no uploads. The sync ends when a page contains fewer than 16 records.
+If a later request fails, the next sync resumes from the last saved cursor.
+Messages keep their original IDs and get a local arrival mtime.
 Session updates use their `seen` timestamp, with an end record winning a tie.
 The service keeps seven days of board history. Old local profiles and their
 contents stay separate.
