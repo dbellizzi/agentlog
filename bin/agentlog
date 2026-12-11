@@ -11,7 +11,7 @@ set -eu
 # reads and pin PATH to system locations.
 _keep=" PATH HOME USER LOGNAME TMPDIR LANG LC_ALL LC_CTYPE TERM AGENTLOG_SESSION AGENTLOG_AGENT \
 AGENTLOG_DIR AGENTLOG_PREFIX AGENTLOG_NO_INSTALL CODEX_HOME CLAUDE_CODE_SESSION_ID CODEX_SESSION_ID \
-CODEX_THREAD_ID OPENCODE_SESSION_ID CURSOR_SESSION_ID MUSE_SESSION_ID MUSE_THREAD_ID \
+CODEX_THREAD_ID OPENCODE_SESSION_ID PI_SESSION_ID CURSOR_SESSION_ID MUSE_SESSION_ID MUSE_THREAD_ID \
 ANTIGRAVITY_CONVERSATION_ID SSH_AUTH_SOCK AGENTLOG_REMOTE "
 for _v in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
   case $_keep in *" $_v "*) ;; *) unset "$_v" 2>/dev/null || : ;; esac
@@ -20,7 +20,7 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/home/linuxb
 export PATH
 unset _v _keep
 
-VERSION=0.10.1
+VERSION=0.11.0
 # Resolve our own path now: hooks may cd into the workspace later, which
 # would break a relative $0 such as Antigravity's ./bin/agentlog.
 SELF=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
@@ -181,6 +181,8 @@ detect_identity() {
       SESSION=${CODEX_SESSION_ID:-$CODEX_THREAD_ID}; : "${AGENT:=codex}"
     elif [ -n "${OPENCODE_SESSION_ID:-}" ]; then
       SESSION=$OPENCODE_SESSION_ID; : "${AGENT:=opencode}"
+    elif [ -n "${PI_SESSION_ID:-}" ]; then
+      SESSION=$PI_SESSION_ID; : "${AGENT:=pi}"
     elif [ -n "${CURSOR_SESSION_ID:-}" ]; then
       SESSION=$CURSOR_SESSION_ID; : "${AGENT:=cursor}"
     elif [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
@@ -1464,7 +1466,7 @@ cmd_install() {
 # ---------------------------------------------------------------- hooks
 
 # Hook entry point for Claude Code, Codex and Muse (Claude's hooks.json
-# contract) and opencode (its plugin sends the same JSON) on SessionStart,
+# contract) and opencode/Pi (their plugins send the same JSON) on SessionStart,
 # UserPromptSubmit and PostToolUse, and for Antigravity on SessionStart and
 # PreInvocation.
 #  - Silent unless there is something to say, and silent outside git repos.

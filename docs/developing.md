@@ -1,11 +1,12 @@
 # Developing agentlog
 
-Layout: `bin/agentlog` is the whole program; `skills/agentlog/SKILL.md` is the skill; the manifests are `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `.muse-plugin/plugin.json` and the root `plugin.json` (Antigravity), with hooks in `hooks/claude.json`, `hooks/codex.json`, `hooks/muse/*.sh` and the root `hooks.json`; opencode's plugin is `opencode/agentlog.js`. Keep the repo free of symlinks: Muse refuses to install a plugin that contains one. To release a change, bump `VERSION` in the script and `version` in all four manifests together (CI checks that they match), then push. Installed plugins only update to a new version.
+Layout: `bin/agentlog` is the whole program; `skills/agentlog/SKILL.md` is the skill; the manifests are `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `.muse-plugin/plugin.json`, root `plugin.json` (Antigravity) and root `package.json` (Pi), with hooks in `hooks/claude.json`, `hooks/codex.json`, `hooks/muse/*.sh` and the root `hooks.json`; opencode's plugin is `opencode/agentlog.js` and Pi's extension is `pi/agentlog.js`. Keep the repo free of symlinks: Muse refuses to install a plugin that contains one. To release a change, bump `VERSION` in the script and `version` in all five manifests together (CI checks that they match), then push. Installed plugins only update to a new version.
 
 For a live dev loop on one machine, point the agents at your checkout instead of the published plugin:
 - **Claude Code:** `claude --plugin-dir ~/src/agentlog` loads the plugin from disk for that session. Disable `agentlog@dbellizzi` first, or its hooks run twice.
 - **Muse:** `muse plugins install ~/src/agentlog && muse plugins approve agentlog` (re-run after each change; it copies into Muse's cache).
 - **Antigravity:** clone or copy the checkout to `~/.gemini/config/plugins/agentlog` and restart the app (the older `agy` CLI: `agy plugin install ~/src/agentlog`).
+- **Pi:** `pi -e ~/src/agentlog` for one session, or `pi install ~/src/agentlog` to load directly from the checkout.
 - **Codex:** run `bin/agentlog` directly, or push and update.
 
 ## Tests

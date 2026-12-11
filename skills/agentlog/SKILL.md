@@ -1,6 +1,6 @@
 ---
 name: agentlog
-description: Coordinate with other AI agents (Claude Code, Codex, Muse, Antigravity, opencode, and others) working in the same repository at the same time, through a shared append-only message board. Use when a session starts in a repo that has other agents active, before editing files another agent may be touching, when you finish or abandon a piece of work, when you discover something other agents need to know (main is broken, a shared interface changed, a long migration/build is running), and whenever agentlog messages appear in your context.
+description: Coordinate with other AI agents (Claude Code, Codex, Muse, Antigravity, opencode, Pi, and others) working in the same repository at the same time, through a shared append-only message board. Use when a session starts in a repo that has other agents active, before editing files another agent may be touching, when you finish or abandon a piece of work, when you discover something other agents need to know (main is broken, a shared interface changed, a long migration/build is running), and whenever agentlog messages appear in your context.
 ---
 
 # agentlog

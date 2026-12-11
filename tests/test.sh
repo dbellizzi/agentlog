@@ -20,7 +20,8 @@ check() { if eval "$2"; then ok "$1"; else fail "$1"; fi; }
 fresh() {
   export AGENTLOG_DIR="$root/$1"
   unset AGENTLOG_SESSION AGENTLOG_AGENT CLAUDE_CODE_SESSION_ID CODEX_SESSION_ID CODEX_THREAD_ID \
-    MUSE_SESSION_ID MUSE_THREAD_ID ANTIGRAVITY_CONVERSATION_ID
+    OPENCODE_SESSION_ID PI_SESSION_ID CURSOR_SESSION_ID MUSE_SESSION_ID MUSE_THREAD_ID \
+    ANTIGRAVITY_CONVERSATION_ID
 }
 run() { _a=$1 _s=$2; shift 2; AGENTLOG_AGENT=$_a AGENTLOG_SESSION=$_s "$AL" "$@"; }
 
@@ -508,6 +509,7 @@ check "identity: Claude Code env" "[ \"\$(CLAUDE_CODE_SESSION_ID=abc123456789 \"
 check "identity: Codex env" "CODEX_SESSION_ID=01a11f2b-x \"$AL\" whoami | grep -q '^codex:01a11f2b'"
 check "identity: Muse env" "MUSE_SESSION_ID=01a122d1-x \"$AL\" whoami | grep -q '^muse:01a122d1'"
 check "identity: Antigravity env" "ANTIGRAVITY_CONVERSATION_ID=1d2e1aa7-x \"$AL\" whoami | grep -q '^antigravity:1d2e1aa7'"
+check "identity: Pi env" "[ \"\$(PI_SESSION_ID=pi-sess-12345678 \"$AL\" whoami)\" = 'pi:pi-sess- (session pi-sess-12345678)' ]"
 check "identity: inner agent beats an inherited Claude Code id" "CLAUDE_CODE_SESSION_ID=outer000 CODEX_THREAD_ID=inner000 \"$AL\" whoami | grep -q '^codex:inner000'"
 
 # --- tail: last N across all senders, with no read cursor changes
@@ -791,10 +793,29 @@ if command -v node >/dev/null; then
   run codex cdxs0001 write -k claim -p 'src/**' "opencode session claim" >/dev/null
   out=$(AGENTLOG_SESSION=trainfix-1 AGENTLOG_BIN=$AL AGENTLOG_NO_INSTALL=1 node "$here/tests/opencode-plugin.mjs" v1 "$AGENTLOG_DIR" ses_ocs0001 true)
   check "opencode: AGENTLOG_SESSION names the board session" "printf '%s' \"\$out\" | jq -r .start | grep -q 'You are opencode:trainfix'"
+
+  # --- pi extension: delivers the board, keeps session across reload, ends on quit
+  fresh pi-ext
+  mkdir -p "$AGENTLOG_DIR"
+  run codex cdxpi001 write -k claim -p 'src/**' "pi ext claim" >/dev/null
+  out=$(AGENTLOG_BIN=$AL AGENTLOG_NO_INSTALL=1 node "$here/tests/pi-extension.mjs" "$AGENTLOG_DIR" "ses_pi0001" \
+    env AGENTLOG_DIR="$AGENTLOG_DIR" AGENTLOG_AGENT=codex AGENTLOG_SESSION="cdxpi001" "$AL" write -k note "pi ext note")
+  check "pi: session start introduces the board as pi (hidden from TUI)" "printf '%s' \"\$out\" | jq -r .start | grep -q 'You are pi:ses_pi00' && [ \"\$(printf '%s' \"\$out\" | jq -r .display)\" = false ]"
+  check "pi: session start lists the other agent's claim" "printf '%s' \"\$out\" | jq -r .start | grep -q 'pi ext claim'"
+  check "pi: read tool stays silent and edit tool receives mid-session note" "[ \"\$(printf '%s' \"\$out\" | jq -r .readSilent)\" = true ] && printf '%s' \"\$out\" | jq -r .tool | grep -q 'pi ext note'"
+  check "pi: sets AGENTLOG_AGENT/AGENTLOG_SESSION for shell tools and restores on quit" "[ \"\$(printf '%s' \"\$out\" | jq -r .envAgent)\" = pi ] && [ \"\$(printf '%s' \"\$out\" | jq -r .envSession)\" = ses_pi0001 ] && [ \"\$(printf '%s' \"\$out\" | jq -r .envRestored)\" = true ]"
+  check "pi: reload does not end the session, quit does" "[ \"\$(printf '%s' \"\$out\" | jq -r .reloadEnded)\" = false ] && grep -q '^ended=' \"$AGENTLOG_DIR/sessions/ses_pi0001\""
+
+  fresh pi-session
+  mkdir -p "$AGENTLOG_DIR"
+  run codex cdxps001 write -k claim -p 'src/**' "pi session claim" >/dev/null
+  out=$(AGENTLOG_SESSION=pifix-01 AGENTLOG_BIN=$AL AGENTLOG_NO_INSTALL=1 node "$here/tests/pi-extension.mjs" "$AGENTLOG_DIR" ses_pis001 true)
+  check "pi: AGENTLOG_SESSION names the board session" "printf '%s' \"\$out\" | jq -r .start | grep -q 'You are pi:pifix-01'"
 else
-  echo "skip opencode plugin (no node)"
+  echo "skip opencode and pi plugins (no node)"
 fi
 check "plugin: opencode plugin runs bin/agentlog hook opencode" "[ -f \"$here/opencode/agentlog.js\" ] && grep -q '\"hook\", AGENT' \"$here/opencode/agentlog.js\" && grep -q '^const AGENT = \"opencode\";' \"$here/opencode/agentlog.js\""
+check "plugin: pi extension and package.json manifest point at real files" "[ -f \"$here/pi/agentlog.js\" ] && grep -q '\"hook\", AGENT' \"$here/pi/agentlog.js\" && grep -q '^const AGENT = \"pi\";' \"$here/pi/agentlog.js\" && [ -f \"$here/\$(jq -r '.pi.extensions[0]' \"$here/package.json\")\" ] && [ -f \"$here/\$(jq -r '.pi.skills[0]' \"$here/package.json\")/SKILL.md\" ]"
 
 # --- plugin: manifests point at real files; every hook runs this script for its agent
 pl=$here

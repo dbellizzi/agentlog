@@ -17,11 +17,11 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install shellcheck
       - name: Validate manifests
-        run: for f in .claude-plugin/plugin.json .codex-plugin/plugin.json .muse-plugin/plugin.json plugin.json hooks.json hooks/*.json; do jq -e . "$f" >/dev/null; done
+        run: for f in .claude-plugin/plugin.json .codex-plugin/plugin.json .muse-plugin/plugin.json plugin.json package.json hooks.json hooks/*.json; do jq -e . "$f" >/dev/null; done
       - name: Versions agree
         run: |
           v=$(sed -n 's/^VERSION=//p' bin/agentlog)
-          for f in .claude-plugin/plugin.json .codex-plugin/plugin.json .muse-plugin/plugin.json plugin.json; do
+          for f in .claude-plugin/plugin.json .codex-plugin/plugin.json .muse-plugin/plugin.json plugin.json package.json; do
             [ "$(jq -r .version "$f")" = "$v" ] || { echo "$f version != script VERSION $v"; exit 1; }
           done
       - name: Install Claude Code (tests/test.sh runs claude plugin validate)

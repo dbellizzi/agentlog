@@ -1,0 +1,14 @@
+{
+  "name": "agentlog",
+  "version": "0.11.0",
+  "description": "Shared, append-only message board so AI agents working in the same repo can coordinate.",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://github.com/dbellizzi/agentlog",
+  "repository": "https://github.com/dbellizzi/agentlog",
+  "keywords": ["pi-package", "coordination", "multi-agent", "worktrees", "messaging"],
+  "pi": {
+    "extensions": ["./pi/agentlog.js"],
+    "skills": ["./skills/agentlog"]
+  }
+}

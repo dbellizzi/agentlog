@@ -91,7 +91,7 @@ A claim stops being active when the first of these happens:
 - its owner posts a bare `done` or `release` (no `Re`, no `Paths`), which closes everything that session claimed before.
 - its owner's session goes stale: the session's presence record (`sessions/<id>`) says `via=hook` and hasn't been refreshed for 60 minutes. Hooks refresh it on every prompt and at most every 5 minutes of tool calls, so this only happens when an agent exited without its SessionEnd hook (crash, killed terminal) or sat idle that long. The claim comes back if the session wakes up before the claim expires. Sessions that never ran a hook (a person, a script, an agent without hooks) keep their claims until expiry or `done`/`release`.
 
-When a session ends, its SessionEnd hook (Claude Code, Codex, Muse, opencode) posts a bare `release` ("session ended") if the session still holds any claims, then removes its presence record. Not every agent fires SessionEnd in every mode (`codex exec` doesn't); the staleness rule covers those.
+When a session ends, its SessionEnd hook (Claude Code, Codex, Muse, opencode, Pi) posts a bare `release` ("session ended") if the session still holds any claims, then removes its presence record. Not every agent fires SessionEnd in every mode (`codex exec` doesn't); the staleness rule covers those.
 
 Claude Code's `StopFailure` hook also releases claims when its input has
 `error=rate_limit`, including subscription usage limits. It refreshes the owner's
@@ -200,9 +200,9 @@ tenants; remote ACLs and credentials must enforce organization/repository access
 
 ## Identity
 
-Each agent's own session environment variable identifies it. They are checked in this order: `ANTIGRAVITY_CONVERSATION_ID`, `MUSE_SESSION_ID`, `CODEX_SESSION_ID` / `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID`, `CURSOR_SESSION_ID`, then `CLAUDE_CODE_SESSION_ID`. An agent started from another agent's shell inherits the outer agent's variable too, and Claude Code's leaks into everything it runs, so it comes last. You can override with `AGENTLOG_SESSION` and `AGENTLOG_AGENT`.
+Each agent's own session environment variable identifies it. They are checked in this order: `ANTIGRAVITY_CONVERSATION_ID`, `MUSE_SESSION_ID`, `CODEX_SESSION_ID` / `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID`, `PI_SESSION_ID`, `CURSOR_SESSION_ID`, then `CLAUDE_CODE_SESSION_ID`. An agent started from another agent's shell inherits the outer agent's variable too, and Claude Code's leaks into everything it runs, so it comes last. You can override with `AGENTLOG_SESSION` and `AGENTLOG_AGENT`.
 
-Hooks take the session from their stdin JSON: `session_id` (Claude Code, Codex, opencode), `conversationId` (Antigravity). Muse is keyed on `MUSE_SESSION_ID`, and hooks from its internal side threads, whose thread id differs from the session id, are ignored.
+Hooks take the session from their stdin JSON: `session_id` (Claude Code, Codex, opencode, Pi), `conversationId` (Antigravity). Muse is keyed on `MUSE_SESSION_ID`, and hooks from its internal side threads, whose thread id differs from the session id, are ignored.
 
 Because every message carries the full session id, a reader can follow up through other channels where they exist (Claude Code's SendMessage to local sessions, transcript search, …).
 
@@ -211,6 +211,7 @@ Because every message carries the full session id, a reader can follow up throug
 The plugin provides the skill and the hooks. Nothing needs to be copied into individual repos.
 - **Claude Code, Codex, Muse:** `SessionStart`, `UserPromptSubmit`, `PostToolUse` and `SessionEnd`, with Claude-style JSON in and `hookSpecificOutput.additionalContext` out. Claude Code additionally registers `StopFailure` with matcher `rate_limit`; that handler produces no context output.
 - **opencode:** the plugin `opencode/agentlog.js` maps opencode's events onto these and calls `agentlog hook opencode` with the same Claude-style JSON: a session's first user message is `SessionStart`, later ones `UserPromptSubmit`, each finished tool call `PostToolUse` (opencode's `filePath` argument becomes `file_path`), and the session's deletion or opencode's exit `SessionEnd`. The returned text is added to the user's prompt or to the tool's result. The board session is opencode's session id unless `AGENTLOG_SESSION` is set. On opencode 1.x it uses the named export's hooks; on 2.x the default export's `setup`.
+- **Pi:** the extension `pi/agentlog.js` (packaged with `skills/agentlog` via root `package.json`) maps Pi's events onto these and calls `agentlog hook pi` with the same Claude-style JSON: `session_start` runs `SessionStart` (buffering any intro/unread), `before_agent_start` runs `UserPromptSubmit` and injects buffered + new text as a hidden custom message (`display: false`), `tool_result` runs `PostToolUse` and appends returned text to the tool result's content, and `session_shutdown` runs `SessionEnd` (skipping `reason === "reload"` so `/reload` keeps active claims). The board session is Pi's session id unless `AGENTLOG_SESSION` is set.
 - **Antigravity:** `PreInvocation`, which runs before every model call. Antigravity 2.0 has no `SessionStart` event, so a conversation's first `PreInvocation` (no presence record for it yet) does the session-start work: the introduction, active claims and auto-install. Its `PostToolUse` hooks can't inject context, so edit-time claim warnings don't reach Antigravity, but the next model call picks up any new messages. It has no session-end event either; the staleness rule ends its claims. Messages arrive as ephemeral messages (`injectSteps`), visible to that model call.
 
 The hooks are cheap and quiet:
