@@ -20,7 +20,7 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/home/linuxb
 export PATH
 unset _v _keep
 
-VERSION=0.11.0
+VERSION=0.11.1
 # Resolve our own path now: hooks may cd into the workspace later, which
 # would break a relative $0 such as Antigravity's ./bin/agentlog.
 SELF=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
@@ -210,7 +210,7 @@ branch() { git symbolic-ref --short -q HEAD 2>/dev/null || git rev-parse --short
 
 # Presence: one file per session, rewritten on each prompt (and every few
 # minutes of tool calls). via=hook marks sessions whose agent runs our hooks;
-# only their claims lapse when the presence goes stale (see stale_owners).
+# only their claims lapse when the presence goes stale (see filter_stale).
 touch_presence() {
   [ -n "$W" ] || return 0
   _via=${HOOKED:-}
@@ -226,48 +226,105 @@ touch_presence() {
 # Minutes without presence after which a hooked session counts as gone.
 STALE_MIN=60
 
-# Space-separated ids of hooked sessions not seen for STALE_MIN minutes in
-# any store. Their claims stop counting: the agent most likely exited without
-# a SessionEnd hook (crash, closed terminal, an agent that has none).
-stale_owners() {
+# A fresh presence in any store wins over an old hooked copy.
+# Read old presence files only for owners of otherwise live claims.
+filter_stale() {
+  [ -s "$TMP/candidates" ] || return 0
   stores | while IFS= read -r st; do
-    [ -d "$st/sessions" ] && find "$st/sessions" -maxdepth 1 -type f -mmin -"$STALE_MIN" 2>/dev/null | sed 's|.*/|fresh |'
-    [ -d "$st/sessions" ] && find "$st/sessions" -maxdepth 1 -type f -mmin +"$STALE_MIN" -exec grep -lx 'via=hook' {} + 2>/dev/null | sed 's|.*/|old |'
-  done | awk '$1 == "fresh" { f[$2] = 1 } $1 == "old" { o[$2] = 1 }
-    END { printf " "; for (s in o) if (!(s in f)) printf "%s ", s; print "" }'
+    [ -d "$st/sessions" ] || continue
+    find "$st/sessions" -maxdepth 1 -type f ! -path '*[[:cntrl:]]*' -mmin -"$STALE_MIN" 2>/dev/null | sed 's|.*/|fresh |'
+    find "$st/sessions" -maxdepth 1 -type f ! -path '*[[:cntrl:]]*' -mmin +"$STALE_MIN" 2>/dev/null
+  done | awk -F '\t' '
+    FILENAME != "-" { owners[$4] = 1; rows[++n] = $0; session[n] = $4; next }
+    /^fresh / { fresh[substr($0, 7)] = 1; next }
+    {
+      file = $0; sub(/.*\//, "")
+      if (!($0 in owners)) next
+      while ((getline line < file) > 0)
+        if (line == "via=hook") { old[$0] = 1; break }
+      close(file)
+    }
+    END {
+      for (i = 1; i <= n; i++)
+        if (!(session[i] in old) || session[i] in fresh) print rows[i]
+    }' "$TMP/candidates" -
 }
 
 # ---------------------------------------------------------------- index
 
-# One TSV line per message across all stores, sorted oldest first:
-# name kind agent session to re expires paths branch date path
+# Messages are immutable. Cache headers by id, never paths or active status.
+# Enumerate live files on every pass so gc, migration and late syncs are visible.
+store_index() {
+  _cache=$1/.index-v1.tsv
+  [ -f "$_cache" ] && [ ! -L "$_cache" ] && [ -r "$_cache" ] || _cache=/dev/null
+  # Paths must fit a single TSV field. Never split one filename into two reads.
+  find "$1/msgs" -name '*.msg' -type f ! -path '*[[:cntrl:]]*' |
+    LC_ALL=C HEADERS="$TMP/headers" awk -F '\t' '
+    BEGIN { OFS = FS }
+    FILENAME != "-" {
+      if (NF == 11) { cache[$1] = $0; cached++ }
+      next
+    }
+    {
+      file = $0
+      id = file; sub(/.*\//, "", id); sub(/\.msg$/, "", id)
+      live[id] = 1
+      if (id in cache) {
+        print cache[id], file
+        hits++
+        next
+      }
+      split("", h)
+      while ((getline line < file) > 0) {
+        if (line == "") {
+          cache[id] = sprintf("%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s",
+            id, h["Kind"], h["Agent"], h["Session"], h["To"], h["Re"],
+            h["Expires"], h["Paths"], h["Branch"], h["Date"], h["Host"])
+          print cache[id], file
+          changed = 1
+          break
+        }
+        sep = index(line, ":")
+        if (!sep) continue
+        gsub(/\t/, " ", line)
+        h[substr(line, 1, sep - 1)] = substr(line, sep + 1 + (substr(line, sep + 1, 1) == " "))
+      }
+      close(file)
+    }
+    END {
+      if (changed || hits != cached) {
+        out = ENVIRON["HEADERS"]
+        printf "%s", "" > out
+        for (id in live) if (id in cache) print cache[id] > out
+      }
+    }
+  ' "$_cache" -
+}
+
+# name kind agent session to re expires paths branch date host path
 index() {
   stores | while IFS= read -r st; do
-    [ -d "$st/msgs" ] && find "$st/msgs" -name '*.msg' -type f
-  done | tr '\n' '\0' | xargs -0 awk '
-    FNR == 1 { inh = 1; k = a = s = t = r = e = p = b = d = h = "" }
-    inh && /^$/ {
-      n = FILENAME; sub(/.*\//, "", n); sub(/\.msg$/, "", n)
-      printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", n, k, a, s, t, r, e, p, b, d, FILENAME, h
-      inh = 0; next
-    }
-    !inh { next }
-    { key = $0; sub(/:.*/, "", key); val = $0; sub(/^[^:]*: ?/, "", val) }
-    key == "Kind" { k = val } key == "Agent" { a = val } key == "Session" { s = val }
-    key == "To" { t = val } key == "Re" { r = val } key == "Expires" { e = val }
-    key == "Paths" { p = val } key == "Branch" { b = val } key == "Date" { d = val }
-    key == "Host" { h = val }
-  ' /dev/null | sort | awk -F '\t' '!seen[$1]++' # /dev/null: never read stdin
+    [ -d "$st/msgs" ] || continue
+    rm -f "$TMP/headers"
+    store_index "$st"
+    if [ "$st" = "$W" ] && [ -f "$TMP/headers" ] && [ ! -d "$st/.index-v1.tsv" ]; then
+      atomic_write "$st/.index-v1.tsv" <"$TMP/headers" 2>/dev/null || :
+    fi
+  done | sort | awk -F '\t' '!seen[$1]++'
 }
 
 # Active claims (TSV, same columns). A claim ends when it expires, when its
-# owner's session goes stale (stale_owners), or when its owner posts
+# owner's session goes stale (filter_stale), or when its owner posts
 # release/done after it:
 #  - with Re: <claim id>, closing that claim;
 #  - with Paths but no Re, closing that session's claims whose paths it lists;
 #  - with neither, closing everything that session claimed before it.
 active_claims() {
-  index | awk -F '\t' -v now="$(now_epoch)" -v stale="$(stale_owners)" '
+  index | claims_from_index
+}
+
+claims_from_index() {
+  awk -F '\t' -v now="$(now_epoch)" '
     # Every path of the claim appears in the closing message (space or comma lists).
     function covers(cp, ep,   c, e, set, i, nc, ne) {
       nc = split(cp, c, /[ ,]+/); ne = split(ep, e, /[ ,]+/)
@@ -280,6 +337,7 @@ active_claims() {
         if (end_sess[j] == sess[i] && end_name[j] > name[i] && covers(paths[i], end_paths[j])) return 1
       return 0
     }
+    $2 != "claim" && $2 != "release" && $2 != "done" { next }
     { name[NR] = $1; sess[NR] = $4; expv[NR] = $7; paths[NR] = $8; line[NR] = $0 }
     $2 == "claim" { claim[NR] = 1 }
     ($2 == "release" || $2 == "done") && $6 != "" { closed[$6] = 1 }
@@ -291,20 +349,20 @@ active_claims() {
       for (i = 1; i <= NR; i++) {
         if (!claim[i]) continue
         if (expv[i] != "" && expv[i] + 0 <= now) continue
-        if (index(stale, " " sess[i] " ")) continue
         if (closed[name[i]]) continue
         if ((sess[i] in relall) && relall[sess[i]] > name[i]) continue
         if (ended_by_paths(i)) continue
         print line[i]
       }
-    }'
+    }' >"$TMP/candidates"
+  filter_stale
 }
 
 fmt_claims() {
   awk -F '\t' -v now="$(now_epoch)" -v me="$SESSION" -v here="$(host)" '{
     left = ($7 == "") ? "no expiry" : int(($7 - now) / 60) "m left"
     who = $3 ":" substr($4, 1, 8); if ($4 == me) who = who " (you)"
-    if ($12 != "" && $12 != here) who = who " on " $12
+    if ($11 != "" && $11 != here) who = who " on " $11
     printf "  %s  %s  [%s]  id=%s\n", who, $8, left, $1
   }'
 }
@@ -544,7 +602,7 @@ cmd_read() {
     if [ "$fmt" = fmt_json ]; then printf '%s\n' "$notice" >&2; else printf '%s\n' "$notice"; fi
     tail -n "$limit" "$work.del" >"$work.lim"; mv "$work.lim" "$work.del"
   fi
-  [ -s "$work.del" ] && cut -f11 "$work.del" | "$fmt"
+  [ -s "$work.del" ] && cut -f12 "$work.del" | "$fmt"
 
   if [ $peek -eq 0 ] && [ -n "$W" ] && [ -s "$work.new" ]; then
     cut -f1 "$work.new" | sort -u "$seen" - | atomic_write "$W/seen/$SESSION"
@@ -583,7 +641,7 @@ cmd_tail() {
   touch_presence
   while :; do
     if [ -s "$work.del" ]; then
-      cut -f11 "$work.del" | fmt_msgs
+      cut -f12 "$work.del" | fmt_msgs
     fi
     [ "$follow" -eq 1 ] || break
     sleep 2
@@ -629,7 +687,7 @@ cmd_who() {
 cmd_show() {
   [ $# -eq 1 ] || die "show: need a message id"
   ensure_store
-  f=$(index | awk -F '\t' -v id="$1" '$1 == id { print $11 }')
+  f=$(index | awk -F '\t' -v id="$1" '$1 == id { print $12 }')
   [ -n "$f" ] || die "show: no message $1"
   cat "$f"
 }
@@ -1676,15 +1734,15 @@ dashboard_feed() { # dashboard_feed LIMIT OWNER_PID
   while kill -0 "$_owner" 2>/dev/null; do
     index >"$_w.idx"
     if [ $first -eq 1 ]; then
-      tail -n "$_lim" "$_w.idx" | cut -f11 | fmt_json | sed 's/^/msg /'
+      tail -n "$_lim" "$_w.idx" | cut -f12 | fmt_json | sed 's/^/msg /'
       first=0
     else
       awk -F '\t' -v seen="$_w.ids" '
         BEGIN { while ((getline id <seen) > 0) s[id] = 1 }
-        !($1 in s)' "$_w.idx" | cut -f11 | fmt_json | sed 's/^/msg /'
+        !($1 in s)' "$_w.idx" | cut -f12 | fmt_json | sed 's/^/msg /'
     fi
     cut -f1 "$_w.idx" >"$_w.ids"
-    active_claims | cut -f11 | fmt_json | json_array >"$_w.cn"
+    claims_from_index <"$_w.idx" | cut -f12 | fmt_json | json_array >"$_w.cn"
     cmp -s "$_w.cn" "$_w.claims" || { printf 'claims '; cat "$_w.cn"; mv -f "$_w.cn" "$_w.claims"; }
     sessions_json >"$_w.sn"
     cmp -s "$_w.sn" "$_w.sessions" || { printf 'sessions '; cat "$_w.sn"; mv -f "$_w.sn" "$_w.sessions"; }

@@ -27,12 +27,15 @@ It deliberately does **not** live inside `.git/`: Codex's sandbox mounts `.git` 
 ```
 .agentlog/
   msgs/<stamp>-<session8>-<rand>.msg   one message per file (immutable)
+  .index-v1.tsv                        local header cache, safe to delete
   tmp/                                 write probe
   .agentlog-store                      marker; gc and migration only touch marked stores
   seen/<session>                       message ids this session has read
   sessions/<session>                   presence: agent, branch, worktree, last seen
   nudged/<session>                     claim ids this session was warned about
 ```
+
+Each scan lists current message files and reuses cached headers by immutable message ID. Readers open new files even when they arrive out of order and drop deleted files immediately. They derive the message filename from the directory listing and check expiration and session freshness on every claim query. The cache contains no bodies, stays local to the store, and can be rebuilt by deleting it. Concurrent readers may replace it with different snapshots. A missing entry only costs another header read.
 
 ## Atomicity
 
@@ -91,7 +94,7 @@ A claim stops being active when the first of these happens:
 - its owner posts a bare `done` or `release` (no `Re`, no `Paths`), which closes everything that session claimed before.
 - its owner's session goes stale: the session's presence record (`sessions/<id>`) says `via=hook` and hasn't been refreshed for 60 minutes. Hooks refresh it on every prompt and at most every 5 minutes of tool calls, so this only happens when an agent exited without its SessionEnd hook (crash, killed terminal) or sat idle that long. The claim comes back if the session wakes up before the claim expires. Sessions that never ran a hook (a person, a script, an agent without hooks) keep their claims until expiry or `done`/`release`.
 
-When a session ends, its SessionEnd hook (Claude Code, Codex, Muse, opencode, Pi) posts a bare `release` ("session ended") if the session still holds any claims, then removes its presence record. Not every agent fires SessionEnd in every mode (`codex exec` doesn't); the staleness rule covers those.
+When a session ends, its SessionEnd hook (Claude Code, Codex, Muse, opencode, Pi) posts a bare `release` ("session ended") if the session still holds any claims, then marks its presence record ended. Claude Code starts this cleanup in the background so its shutdown deadline does not interrupt the scan. The release and end marker can appear a few seconds after exit. Not every agent fires SessionEnd in every mode (`codex exec` doesn't); the staleness rule covers those.
 
 Claude Code's `StopFailure` hook also releases claims when its input has
 `error=rate_limit`, including subscription usage limits. It refreshes the owner's
