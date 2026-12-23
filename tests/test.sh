@@ -250,6 +250,35 @@ n=$(find "$AGENTLOG_DIR/msgs" -type f | wc -l)
 hj aaaa1111 SessionEnd | "$AL" hook claude-code >/dev/null
 check "presence: SessionEnd with nothing held posts nothing" "[ \"\$(find \"$AGENTLOG_DIR/msgs\" -type f | wc -l)\" -eq $n ]"
 
+# Hold cleanup until the manifest command returns. A foreground hook would
+# time out in the wrapper without ever running the real handler.
+fresh detached
+run claude-code detach01 write -k claim -p 'detached/' "closing session" >/dev/null
+run codex remain01 write -k claim -p 'other/' "other session" >/dev/null 2>&1
+mkdir -p "$root/plugin dir/bin"
+cat >"$root/plugin dir/bin/agentlog" <<'WRAPPER'
+#!/bin/sh
+i=0
+while [ ! -f "$AGENTLOG_DIR/returned" ]; do
+  i=$((i + 1))
+  [ "$i" -lt 100 ] || exit 1
+  sleep 0.05
+done
+exec "$REAL_AGENTLOG" "$@"
+WRAPPER
+chmod +x "$root/plugin dir/bin/agentlog"
+end_command=$(jq -r '.hooks.SessionEnd[0].hooks[0].command' "$here/hooks/claude.json")
+hj detach01 SessionEnd | CLAUDE_PLUGIN_ROOT="$root/plugin dir" REAL_AGENTLOG="$AL" sh -c "$end_command"
+touch "$AGENTLOG_DIR/returned"
+i=0
+while [ "$i" -lt 100 ] && ! grep -qs '^ended=' "$AGENTLOG_DIR/sessions/detach01"; do
+  i=$((i + 1))
+  sleep 0.05
+done
+check "claude: SessionEnd returns before cleanup and passes stdin" 'grep -q "^ended=" "$AGENTLOG_DIR/sessions/detach01"'
+cl=$(run x observer claims)
+check "claude: detached cleanup releases only the closing session" 'printf "%s" "$cl" | grep -q remain01 && ! printf "%s" "$cl" | grep -q detach01'
+
 # --- quota failures release only the affected owner's claims, durably
 fresh stopfailure
 hj quota001 SessionStart | "$AL" hook claude-code >/dev/null
@@ -525,6 +554,24 @@ check "tail: repeat shows the same messages" "[ \"\$(run a aaaa1111 tail -n 2)\"
 check "tail: zero messages" "[ -z \"\$(run a aaaa1111 tail -n 0)\" ]"
 check "tail: rejects invalid counts" "! run a aaaa1111 tail -n nope 2>/dev/null && ! run a aaaa1111 tail -n -1 2>/dev/null"
 check "tail: no temp files left" "[ -z \"\$(ls -A \"$AGENTLOG_DIR/tmp\")\" ]"
+
+# Immutable headers can be reused, but store membership always comes from disk.
+fresh 'cache board'
+early=$(run a early001 write 'late arrival')
+mv "$AGENTLOG_DIR/msgs/$early.msg" "$root/held"
+late=$(run b later001 write -k claim -p 'src/é:thing' 'recent claim')
+cache=$AGENTLOG_DIR/.index-v1.tsv
+check "index: cache omits bodies and file paths" 'test -s "$cache" && ! grep -F -e "recent claim" -e "$AGENTLOG_DIR" "$cache"'
+mv "$root/held" "$AGENTLOG_DIR/msgs/$early.msg"
+out=$(run x observer read --all --peek --json)
+check "index: older arrivals appear in order beside cached messages" 'printf "%s" "$out" | jq -se "map(.id) == [\"$early\", \"$late\"]" >/dev/null'
+check "index: warm cache preserves Unicode claim paths" 'run x observer claims | grep -q "src/é:thing"'
+rm "$AGENTLOG_DIR/msgs/$late.msg"
+check "index: cached claims disappear with their files" '[ -z "$(run x observer claims)" ]'
+printf 'broken\n' >"$cache"
+check "index: malformed cache rows are rebuilt from live files" 'run x observer show "$early" | grep -q "late arrival"'
+rm "$cache"
+check "index: deleting the cache preserves results" 'run x observer tail | grep -q "late arrival"'
 
 # --- gc
 fresh gc
