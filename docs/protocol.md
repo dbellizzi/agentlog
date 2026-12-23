@@ -147,6 +147,8 @@ are opt-in: adding a definition alone does not change routing.
 The trusted policy is `~/.config/agentlog/config`, parsed as data, never sourced.
 Profile management publishes changes with an atomic rename under a configuration
 lock. Repository files cannot supply destinations or executable transports.
+Antigravity can allow its hook to read the policy while hiding it from shell commands. When a shell cannot read the policy, local board commands look for the Antigravity hook's presence record for the same conversation and repository key. They require a matching store binding. If profile directories exist but no unique board matches, the command stops before writing. A readable policy always takes precedence. This lookup never enables sync or sets a remote destination.
+
 An example policy is:
 
 ```text

@@ -20,7 +20,7 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/home/linuxb
 export PATH
 unset _v _keep
 
-VERSION=0.11.1
+VERSION=0.11.2
 # Resolve our own path now: hooks may cd into the workspace later, which
 # would break a relative $0 such as Antigravity's ./bin/agentlog.
 SELF=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
@@ -41,9 +41,9 @@ need() { [ $# -ge 2 ] || die "option $1 needs a value"; }
 # shared store.
 resolve_store() {
   LOCAL=''
-  resolve_profile
   if [ -n "${AGENTLOG_DIR:-}" ]; then
     LEGACY_STORE=$AGENTLOG_DIR
+    resolve_profile
     STORE=$AGENTLOG_DIR$STORE_SUFFIX
     return
   fi
@@ -54,9 +54,11 @@ resolve_store() {
     *) STORE=$common/agentlog ;; # bare repo
   esac
   LEGACY_STORE=$STORE
-  STORE=$STORE$STORE_SUFFIX
-  LOCAL=$(worktree)/.agentlog$STORE_SUFFIX
+  LOCAL=$(worktree)/.agentlog
   [ "$LOCAL" = "$STORE" ] && LOCAL=''
+  resolve_profile
+  STORE=$STORE$STORE_SUFFIX
+  [ -z "$LOCAL" ] || LOCAL=$LOCAL$STORE_SUFFIX
   exclude=$common/info/exclude
   if ! grep -qsx '/.agentlog/' "$exclude" 2>/dev/null; then
     { mkdir -p "$common/info" && printf '/.agentlog/\n' >>"$exclude"; } 2>/dev/null || :
@@ -748,13 +750,58 @@ matches() { # KEY, space-separated globs (empty means no matches)
   return 1
 }
 
+# Antigravity can read the workspace but deny its shell access to the user
+# config. Locate this conversation's hooked presence for this exact origin.
+# Never use workspace data as a remote URL, sync policy or arbitrary path.
+antigravity_board() {
+  PROFILE_KEY=$(repo_key) || PROFILE_KEY=_no-origin
+  _found=''
+  _profiles_seen=0
+  for _base in "$LEGACY_STORE" "$LOCAL"; do
+    [ -n "$_base" ] && [ -d "$_base/profiles" ] || continue
+    [ ! -L "$_base/profiles" ] || die 'invalid Antigravity profiles directory'
+    _profiles_seen=1
+    for _board in "$_base"/profiles/*/"$PROFILE_KEY"; do
+      _presence=$_board/sessions/$SESSION
+      [ -f "$_presence" ] && [ ! -L "$_presence" ] || continue
+      grep -Fqx "session=$SESSION" "$_presence" || continue
+      grep -qx 'agent=antigravity' "$_presence" || continue
+      grep -qx 'via=hook' "$_presence" || continue
+      if grep -q '^ended=' "$_presence"; then continue; fi
+      _parent=${_board%/"$PROFILE_KEY"}
+      _name=${_parent##*/}
+      [ "$_name" = _local ] || profile_name "$_name" || die 'invalid Antigravity board'
+      if [ -L "$_parent" ] || [ -L "$_board" ] || ! is_store "$_board"; then die 'invalid Antigravity store'; fi
+      [ -f "$_board/.sync-binding" ] && [ ! -L "$_board/.sync-binding" ] || die 'missing Antigravity binding'
+      _bound=$(cat "$_board/.sync-binding")
+      [ "$(printf '%s\n' "$_bound" | head -2)" = "$(printf '%s\n%s' "$_name" "$PROFILE_KEY")" ] ||
+        die 'invalid Antigravity binding'
+      [ -z "$_found" ] || [ "$_found" = "$_bound" ] || die 'ambiguous Antigravity session board'
+      _found=$_bound
+      PROFILE=$_name
+    done
+  done
+  if [ -n "$_found" ]; then
+    SESSION_BINDING=$_found
+    STORE_SUFFIX=/profiles/$PROFILE/$PROFILE_KEY
+  elif [ "$_profiles_seen" = 1 ]; then
+    die 'no matching Antigravity session board; run the hook before using agentlog'
+  fi
+}
+
 resolve_profile() {
   if [ "${POLICY_LOADED:-}" != 1 ]; then
-    POLICY=$(cat "$(config_file)" 2>/dev/null || :)
+    POLICY_MISSING=0
+    POLICY=$(cat "$(config_file)" 2>/dev/null) || { POLICY=''; POLICY_MISSING=1; }
     POLICY_LOADED=1
   fi
   PROFILE=default PROFILE_REMOTE='' PROFILE_TRANSPORT='' PROFILE_LAYOUT='' PROFILE_ROUTE=''
-  STORE_SUFFIX=''
+  STORE_SUFFIX='' SESSION_BINDING=''
+  if [ "$POLICY_MISSING" = 1 ] && [ "$AGENT" = antigravity ] && [ "${ANTIGRAVITY_CONVERSATION_ID:-}" = "$SESSION" ]; then
+    case $cmd in
+      write | w | read | r | claims | who | show | dir | tail) antigravity_board; return ;;
+    esac
+  fi
   [ "$(policy_get profiles)" = yes ] || return 0
   PROFILE=_local
   PROFILE_KEY=$(repo_key) || PROFILE_KEY=_no-origin
@@ -797,7 +844,10 @@ EOF
   STORE_SUFFIX=/profiles/$PROFILE/$PROFILE_KEY
 }
 
-binding() { printf '%s\n' "$PROFILE" "$PROFILE_KEY" "$PROFILE_TRANSPORT" "$PROFILE_REMOTE" "$PROFILE_LAYOUT"; }
+binding() {
+  if [ -n "$SESSION_BINDING" ]; then printf '%s\n' "$SESSION_BINDING"
+  else printf '%s\n' "$PROFILE" "$PROFILE_KEY" "$PROFILE_TRANSPORT" "$PROFILE_REMOTE" "$PROFILE_LAYOUT"; fi
+}
 check_binding() {
   [ -n "$STORE_SUFFIX" ] || return 0
   if [ -f "$1/.sync-binding" ] && [ "$(cat "$1/.sync-binding")" != "$(binding)" ]; then
@@ -1356,7 +1406,9 @@ policy_edit_begin() {
   mkdir "$_cfg.lock" 2>/dev/null || die "configuration busy ($_cfg.lock)"
   _edit=$_cfg.tmp.$$
   trap 'rm -f "$_edit"; rmdir "$_cfg.lock" 2>/dev/null' 0
-  (umask 077; cat "$_cfg" 2>/dev/null >"$_edit" || :)
+  umask 077
+  : >"$_edit"
+  if [ -e "$_cfg" ]; then cat "$_cfg" >"$_edit" || die "cannot read $_cfg"; fi
 }
 policy_edit_finish() {
   mv -f "$_edit" "$_cfg"
@@ -1451,7 +1503,32 @@ cmd_route() {
   printf 'route %s: %s\n' "$_action" "$_glob"
 }
 
-cmd_install() {
+# Pre-0.11.2 hooks only understand install=no. Keep that brake engaged
+# while newer hooks use a separate opt-in and compare versions under lock.
+install_policy() (
+  policy_edit_begin
+  sed '/^install=/d; /^auto_install=/d' "$_edit" >"$_edit.next"
+  printf '\ninstall=no\nauto_install=%s\n' "$1" >>"$_edit.next"
+  mv -f "$_edit.next" "$_edit"
+  policy_edit_finish
+)
+
+installed_newer() {
+  [ -f "$dest" ] && [ ! -L "$dest" ] || return 1
+  awk -v version="$VERSION" '
+    /^VERSION=[0-9]+[.][0-9]+[.][0-9]+$/ {
+      split(substr($0, 9), a, /[.]/); split(version, b, /[.]/)
+      for (i = 1; i <= 3; i++) if (a[i]+0 != b[i]+0) {
+        newer = a[i]+0 > b[i]+0
+        break
+      }
+      exit
+    }
+    END { exit !newer }
+  ' "$dest"
+}
+
+cmd_install() (
   quiet=0 rule='' arule='' uninstall=0 auto=0
   while [ $# -gt 0 ]; do
     case $1 in
@@ -1478,26 +1555,37 @@ cmd_install() {
     if [ -f "$rules" ] && grep -q 'Installed by `agentlog install`' "$rules"; then rm -f "$rules"; say "removed $rules"; fi
   }
 
+  mkdir -p "$(dirname "$dest")"
+  _lock=$dest.install-lock
+  if ! mkdir "$_lock" 2>/dev/null; then
+    # An interrupted installer must not permanently disable updates.
+    [ -n "$(find "$_lock" -prune -type d -mmin +5 2>/dev/null)" ] || die "install busy ($_lock)"
+    rmdir "$_lock" || exit 1
+    mkdir "$_lock" || exit 1
+  fi
+  trap 'rmdir "$_lock" 2>/dev/null' 0
   if [ $uninstall -eq 1 ]; then
+    install_policy no
     if [ -f "$dest" ] && grep -q '^# agentlog — a shared' "$dest"; then rm -f "$dest"; say "removed $dest"; fi
     rm_rule
     agy_edit remove "$dest"
-    config_set install no
     say "auto-install disabled (run \`agentlog install\` to re-enable)"
     return 0
   fi
   if [ $auto -eq 1 ]; then
-    [ "$(config_get install)" != no ] || return 0
+    [ "$(config_get install)" != no ] || [ "$(config_get auto_install)" = yes ] || return 0
+    if installed_newer; then return 0; fi
     rule=$(config_get codex_rule) arule=$(config_get antigravity_rule)
   else
-    [ "$(config_get install)" != no ] || config_set install yes
     [ -n "$rule" ] && config_set codex_rule "$rule"
     [ -n "$arule" ] && config_set antigravity_rule "$arule"
+  fi
+  if [ "$(config_get install)" != no ] || [ "$(config_get auto_install)" != yes ]; then
+    install_policy yes
   fi
   : "${rule:=yes}" "${arule:=yes}"
 
   if [ "$self" != "$dest" ] && ! { [ -f "$dest" ] && [ ! -L "$dest" ] && cmp -s "$self" "$dest"; }; then
-    mkdir -p "$(dirname "$dest")"
     _t=$(dirname "$dest")/.agentlog.$$
     cp "$self" "$_t" && chmod 755 "$_t" && mv -f "$_t" "$dest"
     say "installed $dest (agentlog $VERSION)"
@@ -1519,7 +1607,7 @@ cmd_install() {
   fi
 
   if [ "$arule" = no ]; then agy_edit remove "$dest"; else agy_edit add "$dest"; fi
-}
+)
 
 # ---------------------------------------------------------------- hooks
 

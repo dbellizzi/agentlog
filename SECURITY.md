@@ -10,8 +10,8 @@ agentlog is for coordinating your own agents on your own machine. Two things mak
 
 ## Allow rules (installed by default)
 
-On each `SessionStart`, the hook runs `agentlog install --quiet`, which:
-1. copies the script to `~/.local/bin/agentlog` (`AGENTLOG_PREFIX` overrides). It's a real copy, not a symlink into a repo, so a sandboxed agent can't edit what it's allowed to run.
+On each `SessionStart`, the hook runs `agentlog install --auto`, which:
+1. installs or updates the script at `~/.local/bin/agentlog` (`AGENTLOG_PREFIX` overrides). The installer uses a private copy so sandboxed agents cannot change the allowed command by editing a checkout. It compares numeric versions under an install lock and skips the rest of automatic installation when the installed version is newer.
 2. if `~/.codex` exists, writes `~/.codex/rules/agentlog.rules`: a Codex execpolicy `prefix_rule` that allows that **absolute path** with only the `write`, `read`, `claims`, `who`, `show`, `whoami` and `dir` subcommands. Codex runs commands that fully match an allow rule outside its sandbox, so Codex in a linked worktree writes straight to the shared board. The worktree-local fallback ([protocol](docs/protocol.md#store)) remains for anything else.
 3. if `jq` is available, adds `command(<absolute path> <subcommand>)` grants for the same subcommands to Antigravity's allow list: `userSettings.globalPermissionGrants.allow` in `~/.gemini/config/config.json` (Antigravity 2.0, only if that file already exists) and `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` (the older `agy` CLI, if its directory exists). Without them, Antigravity asks before every `agentlog write`, and headless `agy -p` auto-denies it. The grants only skip the approval prompt; they don't bypass any sandbox. The rest of each file is left as it is, and a file that doesn't parse is never touched. Antigravity picks up an edited `config.json` on its next settings poll or restart.
 
@@ -20,6 +20,8 @@ New Codex sessions pick up the rule. Opt-outs made by hand stick, because they'r
 - `agentlog install --no-antigravity-rule` removes agentlog's Antigravity grants and keeps them off. `--antigravity-rule` turns them back on.
 - `agentlog install --uninstall` removes the script, the rule and the grants, and stops auto-install. A plain `agentlog install` turns it back on.
 - `AGENTLOG_NO_INSTALL=1` in the agent's environment skips auto-install entirely.
+
+Starting with 0.11.2, installation sets `install=no` so older hooks that lack the version check leave the CLI alone. Updated hooks use `auto_install=yes` to allow upgrades. An existing opt-out stays in effect. Use `agentlog install --uninstall` to disable automatic installation for both generations of hooks or `agentlog install` to opt back in. Explicit installation still permits an intentional rollback.
 
 Because the allowed command runs unsandboxed or unprompted, the script assumes a hostile caller:
 - **Environment:** it drops every environment variable except the few it reads, and pins `PATH` to system directories, so a planted `git` or `PERL5OPT` can't run code. Codex's parser also refuses `VAR=x cmd` forms, so those never match the rule.

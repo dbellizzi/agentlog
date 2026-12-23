@@ -195,6 +195,38 @@ git init -q "$agr"
 check "hook: relative \$0 still resolves after cd (Antigravity runs ./bin/agentlog)" "(cd \"\$(dirname \"$AL\")/..\" && aj agyc0003 \"$agr\" | ./bin/agentlog hook antigravity SessionStart | jq -r '.injectSteps[0].ephemeralMessage' | grep -q 'Command: /[^ ]*/agentlog ')"
 check "hook: antigravity finds the repo from workspacePaths, not its cwd" "(cd \"$root\" && aj agyc0002 \"$agr\" | env -u AGENTLOG_DIR \"$AL\" hook antigravity SessionStart >/dev/null); [ -f \"$agr/.agentlog/sessions/agyc0002\" ]"
 
+# Antigravity's shell sees the workspace and conversation id but the sandbox
+# hides the config that the PreInvocation hook used to select the board.
+fresh agy-routing
+agy_policy=$root/agy-home/.config/agentlog
+mkdir -p "$agy_policy" "$root/agy-shell"
+agy_hook() { aj "$1" "$agr" | HOME="$root/agy-home" AGENTLOG_NO_INSTALL=1 "$AL" hook antigravity PreInvocation; }
+agy_shell() { (cd "$agr" && HOME="$root/agy-shell" ANTIGRAVITY_CONVERSATION_ID=agyreply "$AL" "$@"); }
+printf 'profiles=yes\n' >"$agy_policy/config"
+agy_hook agyreply >/dev/null
+local_board=$AGENTLOG_DIR/profiles/_local/_no-origin
+check "antigravity: hidden config resolves the hooked no-origin board" 'agy_shell dir | grep -Fx "$local_board"'
+git -C "$agr" remote add origin git@github.com:owner/agy.git
+printf 'profile_team_transport=none\nprofile_team_layout=namespaced\nroute=team github.com/owner/*\n' >>"$agy_policy/config"
+team=$AGENTLOG_DIR/profiles/team/github.com/owner/agy
+check "antigravity: changed origin cannot reuse a different session board" '! agy_shell write misplaced 2>/dev/null'
+req=$(cd "$agr" && HOME="$root/agy-home" run human asker write -k request -t antigravity 'routing question')
+check "antigravity: named profile request reaches hook" 'agy_hook agyreply | grep -q "routing question"'
+reply=$(agy_shell write -r "$req" 'routing answer')
+check "antigravity: sandbox reply returns to the selected board only" 'grep -Fxq "Re: $req" "$team/msgs/$reply.msg" && [ ! -d "$AGENTLOG_DIR/msgs" ] && [ ! -f "$local_board/msgs/$reply.msg" ]'
+check "antigravity: sandbox can read the same request" 'agy_shell show "$req" | grep -q "routing question"'
+check "antigravity: workspace binding cannot enable sync" '! agy_shell dir | grep -q "synced with"'
+other=$AGENTLOG_DIR/profiles/other/github.com/owner/agy
+mkdir -p "$other/sessions"
+touch "$other/.agentlog-store"
+printf 'other\ngithub.com/owner/agy\nnone\n\nnamespaced\n' >"$other/.sync-binding"
+cp "$team/sessions/agyreply" "$other/sessions/agyreply"
+check "antigravity: ambiguous hooked boards fail closed" '! agy_shell write ambiguous 2>/dev/null'
+check "antigravity: readable policy still wins" '(cd "$agr" && HOME="$root/agy-home" ANTIGRAVITY_CONVERSATION_ID=agyreply "$AL" dir | grep -Fx "$team")'
+rm "$other/sessions/agyreply"
+printf 'wrong\ngithub.com/owner/agy\n' >"$team/.sync-binding"
+check "antigravity: mismatched binding cannot redirect a reply" '! agy_shell write -r "$req" misplaced 2>/dev/null'
+
 # --- hook: editing a file inside another session's claim warns once per claim
 fresh edits
 er=$root/edit-repo
@@ -634,6 +666,17 @@ dest=$HOME/.local/bin/agentlog rules=$HOME/.codex/rules/agentlog.rules
 check "install: hook auto-installed on SessionStart" "[ -x \"$dest\" ] && cmp -s \"$AL\" \"$dest\" && [ -f \"$rules\" ]"
 check "install: rule allows only the absolute installed path" "grep -q 'pattern = \\[\"$dest\", \\[\"write\"' \"$rules\""
 check "install: rule never allows install/gc/hook/tail/dashboard" "! grep -E '\"(install|gc|hook|tail|dashboard)\"' \"$rules\""
+policy=$HOME/.config/agentlog/config
+check "install: pre-version-check hooks see the legacy opt-out" 'grep -qx "install=no" "$policy"'
+check "install: user config remains private" 'test -z "$(find "$policy" -perm -004 -print)"'
+# Simulate a newer installed patch without executing the target to discover its version.
+sed 's/^VERSION=.*/VERSION=0.11.10/' "$AL" >"$root/newer"
+cp "$root/newer" "$dest"
+hj oldsession SessionStart | "$AL" hook claude-code >/dev/null
+check "install: older SessionStart cannot replace a newer patch" 'cmp -s "$root/newer" "$dest"'
+sed 's/^VERSION=.*/VERSION=0.9.99/' "$AL" >"$dest"
+hj newsession SessionStart | "$AL" hook claude-code >/dev/null
+check "install: newer SessionStart upgrades numerically" 'cmp -s "$AL" "$dest"'
 check "install: idempotent" "\"$AL\" install | grep -c 'up to date' | grep -qx 2"
 if command -v codex >/dev/null 2>&1; then
   check "install: codex accepts the rule (write allowed)" "codex execpolicy check --rules \"$rules\" \"$dest\" write hi 2>/dev/null | grep -q '\"decision\":\"allow\"'"

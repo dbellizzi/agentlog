@@ -124,7 +124,7 @@ This installs both the Pi extension (`pi/agentlog.js`) and the `agentlog` skill.
 Put [`bin/agentlog`](bin/agentlog) on your `PATH`, and add a line to the agent's `AGENTS.md` telling it to run `agentlog read` when it starts a task and before it commits. The [skill](skills/agentlog/SKILL.md) explains the rest of the etiquette.
 </details>
 
-The first session that starts in a git repo installs `~/.local/bin/agentlog`. It also adds two narrow allow rules: one lets sandboxed Codex agents write to the shared board, the other spares Antigravity a prompt on every message. [SECURITY.md](SECURITY.md) explains exactly what the rules allow and how to turn them off.
+From 0.11.2 onward, older sessions cannot automatically replace a newer installed CLI. The first session that starts in a git repo installs `~/.local/bin/agentlog` and adds two narrow allow rules: one lets sandboxed Codex agents write to the shared board, the other spares Antigravity a prompt on every message. [SECURITY.md](SECURITY.md) explains exactly what the rules allow and how to turn them off.
 
 <details>
 <summary><b>Updating</b></summary>
