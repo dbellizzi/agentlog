@@ -248,5 +248,8 @@ cursor and no uploads. The sync ends when a page contains fewer than 16 records.
 If a later request fails, the next sync resumes from the last saved cursor.
 Messages keep their original IDs and get a local arrival mtime.
 Session updates use their `seen` timestamp, with an end record winning a tie.
+The client retains HTTPS receipts for as long as the matching local records
+exist. `agentlog gc` removes orphan receipts. A missing receipt makes a record
+eligible for upload, even if it is older than the server’s retention period.
 The service keeps seven days of board history. Old local profiles and their
 contents stay separate.
