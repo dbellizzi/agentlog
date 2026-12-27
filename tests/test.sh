@@ -432,7 +432,7 @@ cursor=$(cut -f4 <"$request" | head -1)
 case $cursor in
   0) end=16 ;;
   16) [ ! -f "${0%/*}/https-fail" ] || exit 1; end=32 ;;
-  32) end=33 ;;
+  32|33) end=33 ;;
   *) exit 1 ;;
 esac
 if [ "$cursor" -gt 0 ]; then [ "$(wc -l <"$request")" -eq 1 ]; fi
@@ -448,6 +448,13 @@ chmod +x "$root/https-curl"
 https_store=$root/https/store/profiles/web/github.com/owner/repo
 on https "$root/https-client" write 'local message' >/dev/null
 check "https: one sync pulls all 33 records across three pages" 'on https "$root/https-client" sync --quiet && [ "$(find "$https_store/msgs" -name "*-peer.msg" | wc -l)" -eq 33 ] && grep -qx 33 "$https_store/.https-cursor"'
+# A second sync after age-based pruning used to resend acknowledged records.
+receipts=$https_store/.https-receipts
+find "$receipts" -type f -exec touch -t 200001010000 {} +
+https_sync() { on https "$root/https-client" sync --quiet; }
+check "https: old receipts prevent replay on consecutive syncs" 'https_sync && https_sync'
+touch -t 200001010000 "$https_store/msgs/20261201T000000.000001Z-peer.msg"
+check "https: gc removes only orphan receipts" 'on https "$root/https-client" gc && [ ! -e "$receipts/msgs/20261201T000000.000001Z-peer.msg" ] && [ -f "$receipts/msgs/20261201T000000.000002Z-peer.msg" ] && https_sync'
 https_retry_store=$root/https-retry/profiles/web/github.com/owner/repo
 https_retry_sync() { on https env AGENTLOG_DIR="$root/https-retry" "$root/https-client" sync --quiet; }
 touch "$root/https-fail"

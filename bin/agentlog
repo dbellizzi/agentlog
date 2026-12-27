@@ -20,7 +20,7 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/home/linuxb
 export PATH
 unset _v _keep
 
-VERSION=0.11.2
+VERSION=0.11.3
 # Resolve our own path now: hooks may cd into the workspace later, which
 # would break a relative $0 such as Antigravity's ./bin/agentlog.
 SELF=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
@@ -706,6 +706,18 @@ cmd_gc() {
     find "$st/msgs" -maxdepth 1 -type f -name '2[0-9]*T*Z-*.msg' -mtime +"$days" -exec rm -f {} + 2>/dev/null || :
     find "$st/sessions" -maxdepth 1 -type f -mtime +"$days" -exec grep -l '^agent=' {} + 2>/dev/null |
       tr '\n' '\0' | xargs -0 rm -f
+    # A retained record without its receipt looks like a new upload.
+    if [ -d "$st/.https-receipts" ] && [ ! -L "$st/.https-receipts" ]; then
+      for dir in msgs sessions; do
+        find "$st/.https-receipts/$dir" -maxdepth 1 -type f -exec sh -c '
+          records=$1
+          shift
+          for receipt do
+            [ -e "$records/${receipt##*/}" ] || rm -f "$receipt"
+          done
+        ' sh "$st/$dir" {} + 2>/dev/null || :
+      done
+    fi
     [ -d "$st/nudged" ] && find "$st/nudged" -maxdepth 1 -type f -mtime +"$days" -exec rm -f {} + 2>/dev/null
     find "$st/tmp" "$st/msgs" "$st/seen" "$st/sessions" -maxdepth 1 -type f \
       \( -name '.w.*' -o -name '.probe.*' \) -mmin +60 -exec rm -f {} + 2>/dev/null || :
@@ -1027,7 +1039,6 @@ sync_https() {
     _cursor=$_next
     https_request_header >"$TMP/request"
   done
-  find "$_receipts/msgs" "$_receipts/sessions" -type f -mtime +7 -exec rm -f {} + 2>/dev/null || :
   now_epoch | atomic_write "$STORE/.sync-at"
   [ "$quiet" -eq 1 ] || printf 'synced %s with %s\n' "$STORE" "$_destination"
 }
