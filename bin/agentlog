@@ -20,7 +20,7 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/home/linuxb
 export PATH
 unset _v _keep
 
-VERSION=0.12.0
+VERSION=0.12.1
 # Resolve our own path now: hooks may cd into the workspace later, which
 # would break a relative $0 such as Antigravity's ./bin/agentlog.
 SELF=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
@@ -974,14 +974,12 @@ parse_https_remote() {
 
 https_destination() { printf '%s/v1/sync/%s' "$PROFILE_REMOTE" "$1"; }
 
-decode_base64() {
-  if [ "$(uname -s)" = Darwin ]; then base64 -D; else base64 -d; fi
-}
-
 https_record_name() {
   case $1 in
     m) printf '%s\n' "$2" | grep -Eq '^2[0-9]{7}T[0-9]{6}\.[0-9]{6}Z-[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,95}\.msg$' ;;
-    s) printf '%s\n' "$2" | grep -Eq '^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,95}$' ;;
+    s)
+      case $2 in '' | [!a-zA-Z0-9_]* | *[!a-zA-Z0-9._-]*) return 1 ;; esac
+      [ "${#2}" -le 96 ] ;;
     *) return 1 ;;
   esac
 }
@@ -1001,6 +999,13 @@ https_request_header() {
 }
 
 sync_https() {
+  LC_ALL=C
+  export LC_ALL
+  _decode=-d
+  if [ "$(uname -s)" = Darwin ]; then _decode=-D; fi
+  # Stage on the store filesystem so a rename publishes each complete record.
+  _incoming=$(mktemp -d "$STORE/.https-in.XXXXXX")
+  trap 'rm -rf "$TMP" "$_incoming"; rmdir "$lock" 2>/dev/null' 0
   _destination=$(https_destination "$1")
   _namespace=agentlog-v1:${PROFILE_REMOTE#https://}/$1
   _identity=$(policy_get "profile_${PROFILE}_ssh_key")
@@ -1063,6 +1068,19 @@ sync_https() {
   [ "$quiet" -eq 1 ] || printf 'synced %s with %s\n' "$STORE" "$_destination"
 }
 
+# A first sync normally has no local presence to compare. On a tie an
+# existing end marker must survive an out-of-order live record.
+https_accept_session() {
+  [ -f "$2" ] || return 0
+  _remote_seen=$(sed -n 's/^seen=//p' "$1")
+  _local_seen=$(sed -n 's/^seen=//p' "$2" 2>/dev/null || :)
+  if [ "$_remote_seen" = "$_local_seen" ]; then
+    if grep -q '^ended=' "$2"; then return 1; fi
+  else
+    [ "$_remote_seen" = "$(printf '%s\n' "$_remote_seen" "$_local_seen" | sort | tail -1)" ]
+  fi
+}
+
 sync_https_page() {
   _signed=$(ssh-keygen -q -Y sign -f "$_identity" -n "$_namespace" <"$TMP/request") ||
     die 'sync: signing failed. Load your SSH signing key or configure a profile key.'
@@ -1090,21 +1108,18 @@ sync_https_page() {
     while IFS=$_tab read -r _kind _name _body; do
       https_record_name "$_kind" "$_name" || die 'sync: invalid HTTPS response record'
       [ -n "$_body" ] || die 'sync: empty HTTPS record'
-      _dir=$(https_record_dir "$_kind")
+      case $_kind in m) _dir=msgs ;; s) _dir=sessions ;; esac
       _target=$STORE/$_dir/$_name
-      printf '%s' "$_body" | decode_base64 >"$TMP/record" || die 'sync: invalid base64 record'
+      [ ! -d "$_target" ] || die 'sync: invalid HTTPS record target'
+      base64 "$_decode" >"$_incoming/record" <<EOF || die 'sync: invalid base64 record'
+$_body
+EOF
       if [ "$_kind" = m ]; then
-        if [ ! -e "$_target" ]; then atomic_write "$_target" <"$TMP/record"; fi
+        if [ ! -e "$_target" ]; then mv -f "$_incoming/record" "$_target"; fi
         : >"$_receipts/$_dir/$_name"
-      else
-        _remote_seen=$(sed -n 's/^seen=//p' "$TMP/record")
-        _local_seen=$(sed -n 's/^seen=//p' "$_target" 2>/dev/null || :)
-        _newest=$(printf '%s\n' "$_remote_seen" "$_local_seen" | LC_ALL=C sort | tail -1)
-        if [ "$_remote_seen" = "$_newest" ] &&
-           { [ "$_remote_seen" != "$_local_seen" ] || ! grep -q '^ended=' "$_target"; }; then
-          atomic_write "$_target" <"$TMP/record"
-          cp "$TMP/record" "$_receipts/$_dir/$_name"
-        fi
+      elif https_accept_session "$_incoming/record" "$_target"; then
+        cp "$_incoming/record" "$_receipts/$_dir/$_name"
+        mv -f "$_incoming/record" "$_target"
       fi
       _received=$((_received + 1))
     done
@@ -1119,11 +1134,12 @@ sync_https_page() {
   done
   if [ -n "$_cutoff" ] && [ "$_next" -lt "$_bound" ]; then
     [ "$_received" -eq "$_page_size" ] || die 'sync: incomplete HTTPS snapshot'
-    printf '%s %s %s\n' "$_next" "$_cutoff" "$_bound" | atomic_write "$STORE/.https-cursor"
+    printf '%s %s %s\n' "$_next" "$_cutoff" "$_bound" >"$_incoming/cursor"
   else
     _cutoff=''
-    printf '%s\n' "$_next" | atomic_write "$STORE/.https-cursor"
+    printf '%s\n' "$_next" >"$_incoming/cursor"
   fi
+  mv -f "$_incoming/cursor" "$STORE/.https-cursor"
 }
 
 ssh_opts() {

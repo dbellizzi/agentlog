@@ -208,9 +208,11 @@ a compatible server. Each client signs its sync
 requests with an authorized Ed25519 key. See [HTTPS setup](docs/protocol.md#https-profiles).
 
 For a fresh CI runner, run `agentlog sync --wait --since 24h` before any hooks
-sync the board. A compatible HTTPS server sends recent history plus the records
-needed for active claims and presence. Later syncs pick up every new upload,
-even if you keep passing the flag. Omit it on first sync for full history.
+sync the board. For a faster start, use `--since 10m` if the runner only needs
+recent activity and active claims. Servers can limit presence to that window
+plus claim owners, so `who` may omit earlier sessions. Later syncs pick up
+every new upload, even if you keep passing the flag. Omit it on first sync
+for full history.
 
 The [protocol reference](docs/protocol.md) covers the store layout, message format, atomicity, identity and the sandbox fallback.
 

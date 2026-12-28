@@ -428,6 +428,10 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+if [ -f "${0%/*}/https-response" ]; then
+  cp "${0%/*}/https-response" "$response"
+  exit 0
+fi
 cursor=$(cut -f4 <"$request" | head -1)
 fields=$(head -1 "$request" | awk -F '\t' '{print NF}')
 if [ "$fields" = 6 ]; then
@@ -491,6 +495,25 @@ check "https: checkpoint the cutoff and snapshot across failure" '! since_sync -
 rm "$root/https-fail"
 check "https: plain retry finishes a filtered sync and skips the old tail" 'since_sync && grep -qx 33 "$since_store/.https-cursor" && [ "$(find "$since_store/msgs" -name "*.msg" | wc -l)" -eq 16 ]'
 check "https: subsequent --since uses normal incremental sync" 'since_sync --since 1s && grep -qx 33 "$since_store/.https-cursor"'
+
+# Exercise both first delivery and reconciliation with existing presence.
+presence_page() {
+  printf 'session=peer\nseen=%s\n' "$1" >"$root/peer"
+  if [ -n "${2:-}" ]; then printf 'ended=%s\n' "$2" >>"$root/peer"; fi
+  printf '34\ns\tpeer\t%s\n' "$(base64 <"$root/peer" | tr -d '\n')" >"$root/https-response"
+  since_sync --wait
+}
+peer=$since_store/sessions/peer
+seen=2026-12-01T12:00:00Z
+check "https: first presence and receipt match exactly" 'presence_page "$seen" && cmp "$root/peer" "$peer" && cmp "$peer" "$since_store/.https-receipts/sessions/peer"'
+check "https: older presence cannot replace a newer record" 'presence_page 2026-12-01T11:00:00Z && grep -qx "seen=$seen" "$peer"'
+check "https: ended presence wins a tie in either direction" 'presence_page "$seen" "$seen" && presence_page "$seen" && grep -qx "ended=$seen" "$peer"'
+check "https: newer presence revives an ended session" 'presence_page 2026-12-01T13:00:00Z && cmp "$root/peer" "$peer"'
+printf '35\ns\t../escape\taGVsbG8K\n' >"$root/https-response"
+check "https: reject unsafe presence names and keep cursor" '! since_sync 2>/dev/null && [ ! -e "$since_store/escape" ] && grep -qx 34 "$since_store/.https-cursor"'
+printf '35\ns\tpeer\t!!!\n' >"$root/https-response"
+check "https: decode failure leaves presence and cursor intact" '! since_sync 2>/dev/null && cmp "$root/peer" "$peer" && grep -qx 34 "$since_store/.https-cursor" && [ -z "$(find "$since_store" -name ".https-in.*")" ]'
+rm "$root/https-response"
 
 # --- profiles: migrate two machines, isolate boards and fail closed
 fresh profiles
