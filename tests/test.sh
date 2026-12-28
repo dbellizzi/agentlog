@@ -17,6 +17,8 @@ ok() { printf 'ok   %s\n' "$1"; }
 fail() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 check() { if eval "$2"; then ok "$1"; else fail "$1"; fi; }
 
+output_matches() { printf '%s' "$out" | grep -q "$1"; }
+
 fresh() {
   export AGENTLOG_DIR="$root/$1"
   unset AGENTLOG_SESSION AGENTLOG_AGENT CLAUDE_CODE_SESSION_ID CODEX_SESSION_ID CODEX_THREAD_ID \
@@ -54,12 +56,12 @@ run claude-code aaaa1111 write "hello everyone" >/dev/null
 run codex bbbb2222 write -t aaaa "just for a" >/dev/null
 run codex bbbb2222 write -t codex "for codex agents" >/dev/null
 out=$(run claude-code aaaa1111 read)
-check "read: own message not delivered" "! printf '%s' \"\$out\" | grep -q 'hello everyone'"
-check "read: session-prefix addressing" "printf '%s' \"\$out\" | grep -q 'just for a'"
-check "read: other agent's broadcast hidden" "! printf '%s' \"\$out\" | grep -q 'for codex agents'"
+check "read: own message not delivered" "! output_matches 'hello everyone'"
+check "read: session-prefix addressing" "output_matches 'just for a'"
+check "read: other agent's broadcast hidden" "! output_matches 'for codex agents'"
 out=$(run codex cccc3333 read --peek)
-check "read: agent-name addressing" "printf '%s' \"\$out\" | grep -q 'for codex agents'"
-check "read: direct message not leaked" "! printf '%s' \"\$out\" | grep -q 'just for a'"
+check "read: agent-name addressing" "output_matches 'for codex agents'"
+check "read: direct message not leaked" "! output_matches 'just for a'"
 check "read: peek leaves unread" "[ -n \"\$(run codex cccc3333 read)\" ]"
 check "read: second read empty" "[ -z \"\$(run codex cccc3333 read)\" ]"
 check "read: multi-line body kept" "run x dddd4444 write 'line one
@@ -73,12 +75,12 @@ run codex-extra dddd4444 write 'from other agent' >/dev/null
 run codex bbbb2222 write -t elsewhere 'from private message' >/dev/null
 run reader aaaa1111 write 'from own message' >/dev/null
 out=$(run reader aaaa1111 read --from codex --peek)
-check "from: exact agent name selects all its sessions" "printf '%s' \"\$out\" | grep -q 'from first codex' && printf '%s' \"\$out\" | grep -q 'from second codex' && ! printf '%s' \"\$out\" | grep -q 'from other agent'"
-check "from: delivery addressing preserved" "! printf '%s' \"\$out\" | grep -q 'from private message'"
+check "from: exact agent name selects all its sessions" "output_matches 'from first codex' && output_matches 'from second codex' && ! output_matches 'from other agent'"
+check "from: delivery addressing preserved" "! output_matches 'from private message'"
 out=$(run reader aaaa1111 read --from bbbb --peek)
-check "from: session prefix selects only that sender" "printf '%s' \"\$out\" | grep -q 'from first codex' && ! printf '%s' \"\$out\" | grep -q 'from second codex'"
+check "from: session prefix selects only that sender" "output_matches 'from first codex' && ! output_matches 'from second codex'"
 out=$(run reader aaaa1111 read --from codex -n 1)
-check "from: peek preserves unread and filter precedes limit" "printf '%s' \"\$out\" | grep -q 'from second codex' && ! printf '%s' \"\$out\" | grep -q 'from first codex'"
+check "from: peek preserves unread and filter precedes limit" "output_matches 'from second codex' && ! output_matches 'from first codex'"
 check "from: hidden messages also marked read" "[ -z \"\$(run reader aaaa1111 read)\" ]"
 out=$(run reader aaaa1111 read --all --from aaaa --json --peek)
 check "from: all and json support own sender prefix" "printf '%s' \"\$out\" | jq -e '.body == \"from own message\"' >/dev/null"
@@ -104,16 +106,16 @@ run codex bbbb2222 write "kind note" >/dev/null
 run codex bbbb2222 write -k request -t aaaa "kind request" >/dev/null
 run codex bbbb2222 write -k claim -p 'x/' "kind claim" 2>/dev/null >/dev/null
 out=$(run claude-code aaaa1111 read --peek --kind request,claim)
-check "kind: listed kinds shown" "printf '%s' \"\$out\" | grep -q 'kind request' && printf '%s' \"\$out\" | grep -q 'kind claim'"
-check "kind: other kinds hidden" "! printf '%s' \"\$out\" | grep -q 'kind note'"
+check "kind: listed kinds shown" "output_matches 'kind request' && output_matches 'kind claim'"
+check "kind: other kinds hidden" "! output_matches 'kind note'"
 check "kind: unknown kind rejected" "! run claude-code aaaa1111 read --kind bogus 2>/dev/null"
 check "kind: filtered read marks all read" "[ \$(run claude-code aaaa1111 read --kind note | grep -c '^\[') -eq 1 ] && [ -z \"\$(run claude-code aaaa1111 read)\" ]"
 r=$(run codex bbbb2222 write -k request -t aaaa "need an answer")
 run claude-code aaaa1111 write -r "$r" "answer" >/dev/null
 run claude-code aaaa1111 write -k note -r "$r" "aside" >/dev/null
 out=$(run codex bbbb2222 read --kind reply)
-check "kind: -r without -k defaults to reply" "printf '%s' \"\$out\" | grep -q answer"
-check "kind: explicit -k wins over -r default" "! printf '%s' \"\$out\" | grep -q aside"
+check "kind: -r without -k defaults to reply" "output_matches answer"
+check "kind: explicit -k wins over -r default" "! output_matches aside"
 
 # --- claims: expiry, release by id, bare release
 fresh claims
@@ -240,26 +242,26 @@ run claude-code bbbb2222 write -k claim -p 'src/auth/** docs/guide.md lib/' "rew
 run claude-code bbbb2222 write -k claim -p 'tools/x.ts:main' "symbol claim" >/dev/null 2>&1
 hj aaaa1111 SessionStart | "$AL" hook codex >/dev/null
 out=$(pj aaaa1111 Read "{\"file_path\":\"$er/src/auth/token.ts\"}" | "$AL" hook codex | ctx)
-check "edits: reading a claimed file stays silent" "! printf '%s' \"\$out\" | grep -q 'you edited'"
+check "edits: reading a claimed file stays silent" "! output_matches 'you edited'"
 out=$(pj aaaa1111 Edit "{\"file_path\":\"$er/README.md\"}" | "$AL" hook codex | ctx)
-check "edits: editing an unclaimed file stays silent" "! printf '%s' \"\$out\" | grep -q 'you edited'"
+check "edits: editing an unclaimed file stays silent" "! output_matches 'you edited'"
 out=$(pj aaaa1111 Edit "{\"file_path\":\"$er/src/auth/token.ts\",\"old_string\":\"a\"}" | "$AL" hook codex | ctx)
-check "edits: Edit inside a glob claim warns with owner and file" "printf '%s' \"\$out\" | grep -q 'bbbb2222' && printf '%s' \"\$out\" | grep -q 'you edited: src/auth/token.ts'"
+check "edits: Edit inside a glob claim warns with owner and file" "output_matches 'bbbb2222' && output_matches 'you edited: src/auth/token.ts'"
 out=$(pj aaaa1111 Write "{\"file_path\":\"$er/src/auth/other.ts\"}" | "$AL" hook codex | ctx)
-check "edits: the same claim warns only once per session" "! printf '%s' \"\$out\" | grep -q 'you edited'"
+check "edits: the same claim warns only once per session" "! output_matches 'you edited'"
 out=$(pj cccc3333 apply_patch '{"input":"*** Begin Patch\n*** Update File: lib/pool.ts\n@@\n-a\n+b\n*** End Patch\n"}' | "$AL" hook codex | ctx)
-check "edits: apply_patch Update File inside a directory claim warns" "printf '%s' \"\$out\" | grep -q 'you edited: lib/pool.ts'"
+check "edits: apply_patch Update File inside a directory claim warns" "output_matches 'you edited: lib/pool.ts'"
 out=$(pj dddd4444 Bash '{"command":["apply_patch","*** Begin Patch\n*** Add File: docs/guide.md\n+hi\n*** End Patch\n"]}' | "$AL" hook codex | ctx)
-check "edits: apply_patch Add File via a shell command warns" "printf '%s' \"\$out\" | grep -q 'you edited: docs/guide.md'"
+check "edits: apply_patch Add File via a shell command warns" "output_matches 'you edited: docs/guide.md'"
 out=$(PJ_CWD=$er/sub pj eeee5555 Edit '{"file_path":"../tools/x.ts"}' | "$AL" hook codex | ctx)
 out=$(PJ_CWD=$er/src pj eeee5555 Edit '{"file_path":"auth/z.ts"}' | "$AL" hook codex | ctx)
-check "edits: relative path from a subdirectory resolves against the repo root" "printf '%s' \"\$out\" | grep -q 'you edited: src/auth/z.ts'"
+check "edits: relative path from a subdirectory resolves against the repo root" "output_matches 'you edited: src/auth/z.ts'"
 out=$(pj ffff6666 NotebookEdit "{\"notebook_path\":\"$er/tools/x.ts\"}" | "$AL" hook codex | ctx)
-check "edits: a path:symbol claim still matches the file" "printf '%s' \"\$out\" | grep -q 'you edited: tools/x.ts'"
+check "edits: a path:symbol claim still matches the file" "output_matches 'you edited: tools/x.ts'"
 out=$(pj bbbb2222 Edit "{\"file_path\":\"$er/src/auth/token.ts\"}" | "$AL" hook claude-code | ctx)
-check "edits: your own claim never warns you" "! printf '%s' \"\$out\" | grep -q 'you edited'"
+check "edits: your own claim never warns you" "! output_matches 'you edited'"
 out=$(pj gggg7777 Edit "{\"file_path\":\"$er/src/authz.ts\"}" | "$AL" hook codex | ctx)
-check "edits: a directory claim does not match a sibling prefix" "! printf '%s' \"\$out\" | grep -q 'you edited'"
+check "edits: a directory claim does not match a sibling prefix" "! output_matches 'you edited'"
 check "edits: nudges are tracked per session" "grep -q . \"$AGENTLOG_DIR/nudged/aaaa1111\""
 
 # --- presence: hooked sessions that go quiet stop holding claims; SessionEnd releases
@@ -368,8 +370,8 @@ i=0; while [ $i -lt 50 ] && [ -z "$(find "$root/m1/store/msgs" -name '*bbbb2222*
 check "sync: a hook starts a background sync that pulls new messages" "[ -n \"\$(find \"$root/m1/store/msgs\" -name '*bbbb2222*')\" ]"
 i=0; while [ $i -lt 50 ] && [ -d "$root/m1/store/.sync.lock" ]; do sleep 0.1; i=$((i + 1)); done
 out=$(on m1 "$AL" hook claude-code <"$root/sync-hook.json")
-check "sync: a pulled message gets a fresh mtime, so the next hook delivers it" "printf '%s' \"\$out\" | grep -q 'from m2'"
-check "sync: hook shows the sender's machine" "printf '%s' \"\$out\" | grep -q 'codex:bbbb2222 on m2'"
+check "sync: a pulled message gets a fresh mtime, so the next hook delivers it" "output_matches 'from m2'"
+check "sync: hook shows the sender's machine" "output_matches 'codex:bbbb2222 on m2'"
 printf '{"session_id":"aaaa1111","hook_event_name":"SessionEnd","cwd":"%s"}' "$root/m1/repo" | on m1 "$AL" hook claude-code
 i=0; while [ $i -lt 50 ] && ! grep -qs '^ended=' "$rem/github.com/owner/repo/sessions/aaaa1111"; do sleep 0.1; i=$((i + 1)); done
 on m2 run codex bbbb2222 sync --quiet
@@ -708,7 +710,7 @@ sid=$(cd "$side" && run codex bbbb2222 write -k claim -p 'src/' "sandboxed claim
 check "worktree: sandboxed write falls back to local store" "[ -f \"$side/.agentlog/msgs/$sid.msg\" ]"
 check "worktree: dir reports the fallback" "(cd \"$side\" && \"$AL\" dir) | grep -q 'writing to $side/.agentlog'"
 out=$(cd "$repo" && run claude-code aaaa1111 read --peek)
-check "worktree: main checkout reads local-store messages" "printf '%s' \"\$out\" | grep -q 'sandboxed claim'"
+check "worktree: main checkout reads local-store messages" "output_matches 'sandboxed claim'"
 check "worktree: read-only reader does not advance cursor" "[ -n \"\$(cd \"$repo\" && run claude-code aaaa1111 read)\" ]"
 check "worktree: claims union both stores" "(cd \"$repo\" && run claude-code aaaa1111 claims) | grep -q 'src/'"
 (cd "$side" && run codex bbbb2222 read) >/dev/null
