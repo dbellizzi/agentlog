@@ -268,10 +268,16 @@ cutoff in Unix seconds and the upper sequence number of the snapshot.
 Both the cursor and upper bound start at zero. The server fixes the upper bound
 to the highest stored sequence after applying uploads. Its first response
 line is `next<TAB>bound`. Pages contain at most 16 records in sequence order
-through that bound. Include messages at or after the cutoff, unexpired claims,
-their possible closing messages, recent presence (at least the last 24 hours)
-and presence for those claims. The CLI resolves closures and staleness as
-usual. Retention still applies.
+through that bound. Include every message and presence record at or after the
+cutoff. Also include older unexpired claims and their owners’ presence, except
+when a retained `done` or `release` names the exact claim in `Re`. Send those
+direct closures even if the corresponding old claim was omitted, since the
+client might already have the claim. Preserve applicable session and path
+closures for the CLI to resolve. Retention still applies.
+
+With a short window, `who` on a fresh copy can omit earlier sessions that
+hold no claim. Use `--since 24h` to populate a full day of presence. Servers
+can send extra history, as the original implementation did for presence.
 
 A full page advances to its last returned sequence. A short or empty page
 advances to the bound, even when the last records were filtered out.
