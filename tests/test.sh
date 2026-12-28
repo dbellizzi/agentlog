@@ -429,6 +429,26 @@ while [ $# -gt 0 ]; do
   shift
 done
 cursor=$(cut -f4 <"$request" | head -1)
+fields=$(head -1 "$request" | awk -F '\t' '{print NF}')
+if [ "$fields" = 6 ]; then
+  cutoff=$(head -1 "$request" | cut -f5)
+  bound=$(head -1 "$request" | cut -f6)
+  case "$cursor:$bound" in
+    0:0)
+      delta=$(($(head -1 "$request" | cut -f2) - cutoff))
+      [ "$delta" -ge 86400 ] && [ "$delta" -lt 86410 ] || exit 1
+      echo "$cutoff" >"${0%/*}/cutoff"
+      ;;
+    16:33)
+      [ "$cutoff" = "$(cat "${0%/*}/cutoff")" ] || exit 1
+      [ ! -f "${0%/*}/https-fail" ] || exit 1
+      printf '33\t33\n' >"$response"
+      exit 0 ;;
+    *) exit 1 ;;
+  esac
+else
+  [ "$fields" = 4 ] || exit 1
+fi
 case $cursor in
   0) end=16 ;;
   16) [ ! -f "${0%/*}/https-fail" ] || exit 1; end=32 ;;
@@ -437,7 +457,7 @@ case $cursor in
 esac
 if [ "$cursor" -gt 0 ]; then [ "$(wc -l <"$request")" -eq 1 ]; fi
 {
-  printf '%s\n' "$end"
+  if [ "$fields" = 6 ]; then printf '%s\t33\n' "$end"; else printf '%s\n' "$end"; fi
   while [ "$cursor" -lt "$end" ]; do
     cursor=$((cursor + 1))
     printf 'm\t20261201T000000.%06dZ-peer.msg\taGVsbG8K\n' "$cursor"
@@ -461,6 +481,16 @@ touch "$root/https-fail"
 check "https: a failed second request preserves the first page checkpoint" '! https_retry_sync 2>/dev/null && grep -qx 16 "$https_retry_store/.https-cursor" && [ ! -e "$https_retry_store/.sync-at" ]'
 rm "$root/https-fail"
 check "https: retry resumes from the saved cursor" 'https_retry_sync && [ "$(find "$https_retry_store/msgs" -name "*-peer.msg" | wc -l)" -eq 33 ] && grep -qx 33 "$https_retry_store/.https-cursor"'
+
+check "sync: directory profiles reject --since" 'on m1 "$AL" sync --since 1d 2>&1 | grep -q "requires an HTTPS profile"'
+since_store=$root/https-since/profiles/web/github.com/owner/repo
+since_sync() { on https env AGENTLOG_DIR="$root/https-since" "$root/https-client" sync --quiet "$@"; }
+check "https: reject invalid since durations" '! since_sync --since 2h3m 2>/dev/null && ! since_sync --since 0s 2>/dev/null && ! since_sync --since 24h --since 1d 2>/dev/null && ! since_sync --since 2>/dev/null'
+touch "$root/https-fail"
+check "https: checkpoint the cutoff and snapshot across failure" '! since_sync --since 24h --wait 2>/dev/null && grep -qx "16 $(cat "$root/cutoff") 33" "$since_store/.https-cursor"'
+rm "$root/https-fail"
+check "https: plain retry finishes a filtered sync and skips the old tail" 'since_sync && grep -qx 33 "$since_store/.https-cursor" && [ "$(find "$since_store/msgs" -name "*.msg" | wc -l)" -eq 16 ]'
+check "https: subsequent --since uses normal incremental sync" 'since_sync --since 1s && grep -qx 33 "$since_store/.https-cursor"'
 
 # --- profiles: migrate two machines, isolate boards and fail closed
 fresh profiles
@@ -677,7 +707,7 @@ policy=$HOME/.config/agentlog/config
 check "install: pre-version-check hooks see the legacy opt-out" 'grep -qx "install=no" "$policy"'
 check "install: user config remains private" 'test -z "$(find "$policy" -perm -004 -print)"'
 # Simulate a newer installed patch without executing the target to discover its version.
-sed 's/^VERSION=.*/VERSION=0.11.10/' "$AL" >"$root/newer"
+awk -F '[=.]' '/^VERSION=/ { $0 = "VERSION=" $2 "." $3 "." ($4 + 10) } { print }' "$AL" >"$root/newer"
 cp "$root/newer" "$dest"
 hj oldsession SessionStart | "$AL" hook claude-code >/dev/null
 check "install: older SessionStart cannot replace a newer patch" 'cmp -s "$root/newer" "$dest"'
