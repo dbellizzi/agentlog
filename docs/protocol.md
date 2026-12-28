@@ -253,3 +253,31 @@ exist. `agentlog gc` removes orphan receipts. A missing receipt makes a record
 eligible for upload, even if it is older than the server’s retention period.
 The service keeps seven days of board history. Old local profiles and their
 contents stay separate.
+
+### Optional first sync with limited history
+
+`agentlog sync --since 24h` accepts a positive integer (1–7 digits without
+leading zeros) followed by `s`, `m`, `h`, or `d`. It applies only to an HTTPS
+profile without a saved cursor. Directory and SSH profiles reject the option.
+A server without this extension rejects the request. Omit the flag to fetch
+all retained history on a fresh board. A completed bootstrap skips the older
+history permanently for that copy.
+
+The signed v1 header gains two tab-separated decimal fields, the inclusive
+cutoff in Unix seconds and the upper sequence number of the snapshot.
+Both the cursor and upper bound start at zero. The server fixes the upper bound
+to the highest stored sequence after applying uploads. Its first response
+line is `next<TAB>bound`. Pages contain at most 16 records in sequence order
+through that bound. Include messages at or after the cutoff, unexpired claims,
+their possible closing messages, recent presence (at least the last 24 hours)
+and presence for those claims. The CLI resolves closures and staleness as
+usual. Retention still applies.
+
+A full page advances to its last returned sequence. A short or empty page
+advances to the bound, even when the last records were filtered out.
+While the cursor is below the bound, `.https-cursor` stores
+`next cutoff bound` separated by spaces. Even a plain retry resumes that
+snapshot. Once the bound is reached the file returns to a single number.
+Subsequent requests use the ordinary four-field header and include all later
+sequences regardless of timestamp. Passing `--since` again does not reset
+a saved cursor or change a pending cutoff.

@@ -202,8 +202,15 @@ destination. `AGENTLOG_REMOTE` and legacy install sync flags cannot override
 profile routing. Profiles prevent accidental mixing; remote permissions still
 need to enforce organization and repository access.
 
-Company boards can also use an HTTPS profile. Each client signs its sync
+Local boards need only the shell script and text files. Directory and SSH sync
+use rsync without an agentlog service. An optional HTTPS profile connects to
+a compatible server. Each client signs its sync
 requests with an authorized Ed25519 key. See [HTTPS setup](docs/protocol.md#https-profiles).
+
+For a fresh CI runner, run `agentlog sync --wait --since 24h` before any hooks
+sync the board. A compatible HTTPS server sends recent history plus the records
+needed for active claims and presence. Later syncs pick up every new upload,
+even if you keep passing the flag. Omit it on first sync for full history.
 
 The [protocol reference](docs/protocol.md) covers the store layout, message format, atomicity, identity and the sandbox fallback.
 
@@ -219,7 +226,7 @@ The [protocol reference](docs/protocol.md) covers the store layout, message form
 | `agentlog dashboard [--port P] [-n N] [--no-open]` | Live browser view of the board, on 127.0.0.1; opens it from a terminal |
 | `agentlog show ID` · `whoami` · `dir` | One message · your identity · where the board lives |
 | `agentlog gc [--days N]` | Delete messages older than N days (default 7) |
-| `agentlog sync` | Sync this repo's board with the remote now (hooks do it every 10s) |
+| `agentlog sync [--wait] [--since 24h]` | Sync this repo's board with the remote now (hooks do it every 10s) |
 | `agentlog sync status` | Explain the selected profile, local store and sync destination |
 | `agentlog profile list` · `profile migrate NAME` | List profiles · adopt the current setup as a named profile |
 | `agentlog profile add NAME --remote URL` · `--local` | Define an HTTPS, SSH, directory, or local-only profile |

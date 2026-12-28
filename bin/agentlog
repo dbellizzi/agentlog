@@ -20,7 +20,7 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/home/linuxb
 export PATH
 unset _v _keep
 
-VERSION=0.11.3
+VERSION=0.12.0
 # Resolve our own path now: hooks may cd into the workspace later, which
 # would break a relative $0 such as Antigravity's ./bin/agentlog.
 SELF=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
@@ -394,7 +394,9 @@ agentlog — shared message board for agents working in the same repo
   agentlog install --remote URL | --no-remote  [--sync-repos 'GLOB ...']
                  sync boards with ssh://[user@]host/abs/path (or a directory); limit to
                  repo keys matching the globs, e.g. 'github.com/me/*' (default all)
-  agentlog sync [--quiet] [--wait]         sync now; --wait waits for an in-progress sync
+  agentlog sync [--quiet] [--wait] [--since DUR]
+                 sync now; --wait waits for an in-progress sync
+                 --since 24h limits history on the first HTTPS sync
   agentlog dashboard [--port P] [-n N] [--no-open]
                  live page of the board at http://127.0.0.1:P/ (P 0 = any free port);
                  opens it in the browser when run from a terminal
@@ -993,7 +995,9 @@ https_record_dir() {
 
 https_request_header() {
   _nonce=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-  printf 'v1\t%s\t%s\t%s\n' "$(now_epoch)" "$_nonce" "$_cursor"
+  printf 'v1\t%s\t%s\t%s' "$(now_epoch)" "$_nonce" "$_cursor"
+  if [ -n "$_cutoff" ]; then printf '\t%s\t%s' "$_cutoff" "$_bound"; fi
+  printf '\n'
 }
 
 sync_https() {
@@ -1002,8 +1006,24 @@ sync_https() {
   _identity=$(policy_get "profile_${PROFILE}_ssh_key")
   [ -n "$_identity" ] || _identity=$HOME/.ssh/id_ed25519
   [ -f "$_identity" ] || die "sync: SSH signing key not found at $_identity"
-  _cursor=$(cat "$STORE/.https-cursor" 2>/dev/null || printf 0)
-  case $_cursor in '' | *[!0-9]*) die 'sync: invalid HTTPS cursor' ;; esac
+  _cursor=0 _cutoff='' _bound=0
+  if [ -f "$STORE/.https-cursor" ]; then
+    # A partial bootstrap checkpoints its original cutoff and snapshot too.
+    _state=$(cat "$STORE/.https-cursor")
+    case $_state in
+      '' | *[!0-9' ']*) die 'sync: invalid HTTPS cursor' ;;
+    esac
+    # shellcheck disable=SC2086 # Split only the digits and spaces validated above.
+    set -- $_state
+    case $# in
+      1) _cursor=$1 ;;
+      3) _cursor=$1 _cutoff=$2 _bound=$3 ;;
+      *) die 'sync: invalid HTTPS cursor' ;;
+    esac
+  elif [ -n "$since" ]; then
+    _cutoff=$(($(now_epoch) - since))
+    if [ "$_cutoff" -lt 0 ]; then _cutoff=0; fi
+  fi
   _page_size=16
   _receipts=$STORE/.https-receipts
   mkdir -p "$_receipts/msgs" "$_receipts/sessions" "$TMP/outgoing"
@@ -1056,9 +1076,17 @@ sync_https_page() {
   _tab=$(printf '\t')
   _received=0
   {
-    IFS= read -r _next || die 'sync: missing HTTPS cursor'
+    IFS=$_tab read -r _next _snapshot || die 'sync: missing HTTPS cursor'
     case $_next in '' | *[!0-9]*) die 'sync: invalid HTTPS response cursor' ;; esac
     [ "$_next" -ge "$_cursor" ] || die 'sync: HTTPS cursor moved backwards'
+    if [ -n "$_cutoff" ]; then
+      case $_snapshot in '' | *[!0-9]*) die 'sync: missing or invalid HTTPS snapshot' ;; esac
+      [ "$_snapshot" -ge "$_next" ] || die 'sync: invalid HTTPS snapshot range'
+      [ "$_bound" = 0 ] || [ "$_snapshot" = "$_bound" ] || die 'sync: changed HTTPS snapshot'
+      _bound=$_snapshot
+    elif [ -n "$_snapshot" ]; then
+      die 'sync: unexpected HTTPS snapshot'
+    fi
     while IFS=$_tab read -r _kind _name _body; do
       https_record_name "$_kind" "$_name" || die 'sync: invalid HTTPS response record'
       [ -n "$_body" ] || die 'sync: empty HTTPS record'
@@ -1089,7 +1117,13 @@ sync_https_page() {
       [ ! -f "$_file" ] || mv -f "$_file" "$_receipts/$_dir/${_file##*/}"
     done
   done
-  printf '%s\n' "$_next" | atomic_write "$STORE/.https-cursor"
+  if [ -n "$_cutoff" ] && [ "$_next" -lt "$_bound" ]; then
+    [ "$_received" -eq "$_page_size" ] || die 'sync: incomplete HTTPS snapshot'
+    printf '%s %s %s\n' "$_next" "$_cutoff" "$_bound" | atomic_write "$STORE/.https-cursor"
+  else
+    _cutoff=''
+    printf '%s\n' "$_next" | atomic_write "$STORE/.https-cursor"
+  fi
 }
 
 ssh_opts() {
@@ -1104,15 +1138,26 @@ cmd_sync() {
     sync_status
     return
   fi
-  quiet=0 wait_sync=0
-  for arg in "$@"; do
-    case $arg in
+  quiet=0 wait_sync=0 since=''
+  while [ $# -gt 0 ]; do
+    case $1 in
       --quiet) quiet=1 ;;
       --wait) wait_sync=1 ;;
-      *) die 'sync: expected --quiet, --wait or status' ;;
+      --since)
+        need "$@"
+        [ -z "$since" ] || die 'sync: repeated --since'
+        case $2 in *s | *m | *h | *d) amount=${2%?} ;; *) amount='' ;; esac
+        case $amount in
+          '' | 0* | *[!0-9]* | ????????*) die 'sync: --since needs a positive duration such as 30m, 24h or 7d' ;;
+        esac
+        since=$(parse_ttl "$2")
+        shift ;;
+      *) die 'sync: expected --quiet, --wait, --since DUR or status' ;;
     esac
+    shift
   done
   ensure_store
+  [ -z "$since" ] || [ "$PROFILE_TRANSPORT" = https ] || die 'sync: --since requires an HTTPS profile'
   if [ -z "$W" ] || [ "$W" != "$STORE" ]; then die "sync: the shared store is not writable here"; fi
   remote=$(remote_url)
   [ -n "$remote" ] || die "sync: no remote (agentlog install --remote ssh://host/path)"
